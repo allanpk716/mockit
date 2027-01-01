@@ -45,7 +45,7 @@ irm https://github.com/allanpk716/mockit/releases/latest/download/install.ps1 | 
 
 再把 [AGENT-GUIDE.md](AGENT-GUIDE.md) 的内容加进它的规则或说明文件，让它知道怎么用。
 
-**Codex** 会为工具调用设超时。如果等待你审核时报超时，在 `~/.codex/config.toml` 的 `[mcp_servers.mockit]` 下加一行 `tool_timeout_sec = 660`。
+不支持后台任务的工具，AI 发完链接就会停下；你在页面上选好后，回它一句「选好了」，它会去取结果。
 
 ## 手动安装
 

@@ -11,6 +11,7 @@
 | `mockit upgrade` | 升级。`--check` 只看版本，`--version vX.Y.Z` 指定版本（含降级） |
 | `mockit version` | 打印版本 |
 | `mockit install-skill` | 只写技能文件（升级流程使用） |
+| `mockit wait <id>` | 等到用户裁决后输出结果并退出。由 AI 在后台运行，用来自动唤醒自己。`--timeout 秒`，默认 1500 |
 | `mockit serve` | 审核页服务。平时由 MCP 自动拉起，不用手动运行 |
 | `mockit mcp` | stdio MCP server，由 AI 助手启动 |
 
@@ -23,7 +24,7 @@
 | 工具 | 参数 | 说明 |
 |---|---|---|
 | `mockit_submit` | `title`（必填）、`note`、`previous_id`、`variants`（1~6 个，每个 `label` 必填，`html` 与 `path` 二选一） | 提交待审，返回 id 与各个审核链接 |
-| `mockit_get_review` | `id`、`wait`（0~600 秒） | 取回裁决、批注和下一步；传 `wait` 时挂起到裁决或超时 |
+| `mockit_get_review` | `id`、`wait`（0~600 秒） | 取回裁决、批注和下一步；传 `wait` 时挂起到裁决或超时（优先用 `mockit wait`，见 [ADR 0006](adr/0006-links-as-final-message.md)） |
 | `mockit_list` | `status`、`limit`、`all` | 提交简列，默认只列当前项目 |
 | `mockit_upgrade` | `version`、`check_only` | 升级或查看版本，仅在用户明确要求时调用 |
 
