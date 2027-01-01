@@ -3,23 +3,27 @@
  * 打开底部面板(样式沿用候选页 #panel 的形态,桌面端居中限宽),对每个
  * 非本机地址展示用途、完整地址、复制按钮与二维码;地址来自 /api/addresses
  * 的实时枚举,换 Wi-Fi 后重新打开就是新地址。复制在 http 非安全上下文
- * 没有 navigator.clipboard,故带 execCommand 兜底。 */
+ * 没有 navigator.clipboard,故带 execCommand 兜底。
+ *
+ * 入口按钮 .mockit-share-entry 的样式在两个页面里静态写好(首屏即生效,
+ * 点开面板前后布局不跳);本脚本只懒注入面板自身的样式。 */
 (function(){
 'use strict';
 
 var CSS = ''
-  + '.mockit-share-entry{'
-  + 'background:var(--surface2,#1f242e);border:1px solid var(--border,#2a303c);color:var(--dim,#9aa3b2);'
-  + 'border-radius:8px;padding:7px 12px;font-size:13px;flex:none;user-select:none;margin-left:auto;}'
-  + '.mockit-share-entry:active{opacity:.85}'
   + '#share-backdrop{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.5)}'
+  /* 面板纵向弹性:内容超高时在面板内滚动,关闭按钮固定在面板底部,
+     小屏上始终可见;二维码宽度也按视口收窄,不超出 390px 小屏。 */
   + '#share-panel{'
-  + 'position:fixed;left:0;right:0;bottom:0;z-index:31;max-height:82vh;overflow:auto;'
+  + 'position:fixed;left:0;right:0;bottom:0;z-index:31;max-height:82vh;'
+  + 'display:flex;flex-direction:column;overflow:hidden;'
   + 'background:var(--surface,#171b22);border:1px solid var(--border,#2a303c);border-bottom:0;'
-  + 'border-radius:14px 14px 0 0;padding:14px 14px calc(14px + env(safe-area-inset-bottom));}'
+  + 'border-radius:14px 14px 0 0;padding:14px 14px 0;}'
+  + '#share-head{flex:none}'
+  + '#share-body{flex:1 1 auto;min-height:0;overflow:auto;padding:0 0 14px}'
   + '@media (min-width:720px){'
   + '#share-panel{left:50%;right:auto;bottom:24px;transform:translateX(-50%);'
-  + 'width:640px;max-width:calc(100vw - 48px);border:1px solid var(--border,#2a303c);border-radius:14px;}}'
+  + 'width:560px;max-width:calc(100vw - 48px);border:1px solid var(--border,#2a303c);border-radius:14px;}}'
   + '#share-panel h2{font-size:16px;margin:0 0 2px}'
   + '#share-sub{color:var(--dim,#9aa3b2);font-size:13px;margin:0 0 10px}'
   + '#share-tabs{display:flex;gap:8px;overflow-x:auto;padding:2px;margin:0 0 10px}'
@@ -37,10 +41,11 @@ var CSS = ''
   + 'padding:9px 16px;font-weight:600;user-select:none;}'
   + '.share-copy:active{opacity:.85}'
   + '.share-copy[disabled]{opacity:.45;cursor:default}'
-  + '.share-qr{display:block;width:min(240px,70vw);height:auto;background:#fff;border-radius:8px;margin:0 auto}'
+  + '.share-qr{display:block;width:min(240px,calc(100vw - 72px));height:auto;background:#fff;border-radius:8px;margin:0 auto}'
   + '.share-qr-err{color:var(--dim,#9aa3b2);font-size:13px;text-align:center;margin:16px 0}'
-  + '#share-close{display:block;width:100%;margin-top:12px;background:var(--surface2,#1f242e);'
-  + 'color:var(--dim,#9aa3b2);border:1px solid var(--border,#2a303c);border-radius:8px;padding:10px 16px;}'
+  + '#share-close{display:block;flex:none;width:100%;margin:0 0 calc(14px + env(safe-area-inset-bottom));'
+  + 'background:var(--surface2,#1f242e);color:var(--dim,#9aa3b2);'
+  + 'border:1px solid var(--border,#2a303c);border-radius:8px;padding:10px 16px;}'
   + '#share-toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));'
   + 'transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;border-radius:8px;'
   + 'padding:8px 14px;font-size:14px;pointer-events:none;z-index:40;}';
@@ -70,9 +75,11 @@ function build(){
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-label', '换设备打开');
   panel.innerHTML = ''
+    + '<div id="share-head">'
     + '<h2>换设备打开</h2>'
-    + '<p id="share-sub">换个设备也能打开这个页面</p>'
+    + '<p id="share-sub">用手机扫码,或把链接复制到别的设备</p>'
     + '<div id="share-tabs"></div>'
+    + '</div>'
     + '<div id="share-body"></div>'
     + '<button type="button" id="share-close">关闭</button>';
   document.body.appendChild(backdrop);
@@ -112,8 +119,9 @@ function toast(msg){
 
 /* 优先 navigator.clipboard(需安全上下文);http 下没有,退回
    textarea + execCommand 的兜底;两条路都失败时提示用户手动复制。 */
-function copyText(text){
+function copyText(text, onDone){
   function done(ok){
+    if (onDone) { onDone(ok); return; }
     toast(ok ? '已复制' : '复制失败,请长按或选中地址手动复制');
   }
   function fallback(){
@@ -185,6 +193,7 @@ function closePanel(){
 
 function renderTabs(){
   var tabs = document.getElementById('share-tabs');
+  /* 只有一个地址时不显示标签页 */
   if (addresses.length < 2) {
     tabs.innerHTML = '';
     tabs.hidden = true;
@@ -208,8 +217,10 @@ function renderBody(){
   var a = addresses[current] || addresses[0];
   var full = a.base_url + (path === '/' ? '/' : path);
   var qrURL = '/api/qr?u=' + encodeURIComponent(full);
+  /* 多地址时标签页已给出名称,正文不再重复一遍;单地址时正文补名称。 */
+  var kind = addresses.length < 2 ? '<p class="share-kind">' + esc(a.label) + '</p>' : '';
   body.innerHTML = ''
-    + '<p class="share-kind">' + esc(a.label) + '</p>'
+    + kind
     + '<p class="share-hint">' + esc(a.hint) + '</p>'
     + '<div class="share-url-row">'
     + '<span class="share-url">' + esc(full) + '</span>'
@@ -230,4 +241,6 @@ document.addEventListener('click', function(e){
 });
 
 window.mockitShare = openPanel;
+/* 列表页空态的示例句复用同一份复制实现 */
+window.mockitCopy = copyText;
 })();

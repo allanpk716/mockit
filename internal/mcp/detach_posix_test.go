@@ -13,6 +13,7 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net"
@@ -247,6 +248,111 @@ func TestServeDetachedFromMCPProcessTree(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("ping 状态 = %d, want 200", resp.StatusCode)
 	}
+}
+
+// 票 18 回归:MCP 拉起的 serve 就绪(写好实例锁)后不再往 stderr 写日志,
+// 因此连续请求不会让 spawn.log 增长;请求日志仍完整落在 serve.log,
+// 启动阶段的原因仍在 spawn.log 里。
+func TestDetachedServeStopsStderrAfterReady(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short 模式跳过真实进程测试")
+	}
+	exe := buildMockit(t)
+	home := t.TempDir()
+	dataDir := filepath.Join(home, ".mockit")
+	port := freePort18k(t)
+
+	// 直接走生产中间进程路径:mockit serve --detach
+	mid := exec.Command(exe, "serve", "--detach")
+	mid.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + home,
+		"MOCKIT_DATA_DIR=" + dataDir,
+		"MOCKIT_PORT=" + strconv.Itoa(port),
+	}
+	stdout, err := mid.StdoutPipe()
+	if err != nil {
+		t.Fatalf("中间进程 stdout 管道: %v", err)
+	}
+	var midErr bytes.Buffer
+	mid.Stderr = &midErr
+	if err := mid.Start(); err != nil {
+		t.Fatalf("启动中间进程失败: %v", err)
+	}
+	pidLine, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil && err != io.EOF {
+		t.Fatalf("读 serve pid 失败: %v(stderr: %s)", err, midErr.String())
+	}
+	if err := mid.Wait(); err != nil {
+		t.Fatalf("中间进程退出异常: %v(stderr: %s)", err, midErr.String())
+	}
+	servePID, err := strconv.Atoi(strings.TrimSpace(pidLine))
+	if err != nil || servePID <= 0 {
+		t.Fatalf("中间进程未返回合法 serve pid(%q): %v", pidLine, err)
+	}
+	lk := waitLockReady(t, dataDir, 20*time.Second)
+
+	t.Cleanup(func() {
+		_ = lifecycle.Shutdown(dataDir)
+		if !waitPIDGone(servePID, 5*time.Second) {
+			_ = syscall.Kill(servePID, syscall.SIGTERM)
+			if !waitPIDGone(servePID, 5*time.Second) {
+				_ = syscall.Kill(servePID, syscall.SIGKILL)
+			}
+		}
+	})
+
+	spawnPath := filepath.Join(dataDir, "logs", "spawn.log")
+	servePath := filepath.Join(dataDir, "logs", "serve.log")
+	before := fileSize(t, spawnPath)
+	if before == 0 {
+		t.Fatalf("spawn.log 应保留启动阶段日志,当前为空(stderr: %s)", midErr.String())
+	}
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	base := fmt.Sprintf("http://127.0.0.1:%d", lk.Port)
+	for i := 0; i < 20; i++ {
+		resp, err := client.Get(base + "/ping")
+		if err != nil {
+			t.Fatalf("第 %d 个请求失败: %v", i+1, err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	// 请求日志写在响应之后,等 serve.log 收齐 20 行再量 spawn.log
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if strings.Count(fileText(t, servePath), "GET /ping") >= 20 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("serve.log 未收齐 20 条请求日志:\n%s", fileText(t, servePath))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	after := fileSize(t, spawnPath)
+	if after != before {
+		t.Fatalf("拉起后发 20 个请求,spawn.log 不应增长:前 %d 字节,后 %d 字节\n新增内容:\n%s",
+			before, after, fileText(t, spawnPath))
+	}
+}
+
+func fileSize(t *testing.T, path string) int64 {
+	t.Helper()
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	return st.Size()
+}
+
+func fileText(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(b)
 }
 
 // 真实端到端:serve 因配置错误启动失败时,ensure 的报错要带上

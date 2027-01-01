@@ -16,6 +16,10 @@ import (
 	"mockit/internal/config"
 )
 
+// detachedServeEnv 与 internal/server 的同名值保持一致(不 import server
+// 包避免无谓耦合):中间进程注入它,serve 在写好实例锁后停止写 stderr。
+const detachedServeEnv = "MOCKIT_SERVE_DETACHED"
+
 // HasDetachFlag 报告 serve 子命令参数里是否带 --detach。
 func HasDetachFlag(args []string) bool {
 	for _, a := range args {

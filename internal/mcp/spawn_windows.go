@@ -25,6 +25,9 @@ func procAttr() *syscall.SysProcAttr {
 func startRealServe(exe string, stderr *os.File) (*exec.Cmd, error) {
 	spawn := func(breakaway bool) (*exec.Cmd, error) {
 		cmd := exec.Command(exe, "serve")
+		// 标记 MCP 拉起:serve 就绪(实例锁写好)后停止写 stderr,spawn.log
+		// 只收启动阶段/失败原因,不再收请求日志;手动终端运行不带此变量。
+		cmd.Env = append(os.Environ(), detachedServeEnv+"=1")
 		cmd.Stdin = nil
 		cmd.Stdout = nil
 		cmd.Stderr = stderr
