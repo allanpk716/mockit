@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -68,7 +67,10 @@ func Serve(cfg *config.Config) int {
 		return 1
 	}
 	defer logFile.Close()
-	lg := log.New(io.MultiWriter(os.Stderr, logFile), "mockit ", log.LstdFlags)
+	// stderr 可关:MCP 拉起的实例就绪后不再写 stderr(那里接着 spawn.log,
+	// 请求日志会把 spawn.log 撑到无限大);手动终端运行不受影响。
+	sink := newServeLogSink(os.Stderr, logFile)
+	lg := log.New(sink, "mockit ", log.LstdFlags)
 
 	// 实例锁检查:每机唯一 serve(D17)。输家在触碰 store/端口前退出。
 	if code := checkInstance(cfg.DataDir, lg); code != 0 {
@@ -111,6 +113,11 @@ func Serve(cfg *config.Config) int {
 		return 1
 	}
 	defer guard.Release()
+	if detachedServe() {
+		// 就绪分界:实例锁已写好。此后 serve.log 继续记请求,stderr(spawn.log)
+		// 不再收日志;启动失败的原因仍已在就绪前落进 spawn.log。
+		sink.QuietStderr()
+	}
 
 	s := newServer(cfg.DataDir, st, token, lg)
 	// 「换设备打开」需要实时地址与实际监听端口(漂移后的),在起 HTTP 前装好。

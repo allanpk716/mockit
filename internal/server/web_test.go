@@ -95,7 +95,11 @@ func TestWebPagesSkeleton(t *testing.T) {
 		`id="empty"`,
 		"待审",
 		"已审",
-		"候选 ",
+		" 个候选",
+		"还没有提交",
+		"用 mockit 给我出两个登录页方案,让我选。",
+		`class="empty-example"`,
+		`data-copy=`,
 	)
 
 	// 详情页:按路径 id 取详情、pin、候选入口、cleaned 禁用态、裁决与批注文案
@@ -110,6 +114,11 @@ func TestWebPagesSkeleton(t *testing.T) {
 		`id="variants"`,
 		"页面已清理",
 		"批注",
+		`id="guide"`,
+		"逐个看看,在页面底部做决定",
+		"打开看看,在页面底部做决定",
+		`id="reviewed-banner"`,
+		"已记录。AI 正在等的话会马上收到,可以关掉这个页面了。",
 		"decisionText(s)",
 		"上一轮的意见",
 		"已有新一轮",
@@ -133,7 +142,10 @@ func TestWebPagesSkeleton(t *testing.T) {
 		`data-page="variant"`,
 		`id="frame"`,
 		`id="bar"`,
+		`id="back"`,
+		`aria-label="全部候选"`,
 		`id="pills"`,
+		`<span class="label">`,
 		`id="comment"`,
 		`id="err"`,
 		"'/api/submissions/' + id",
@@ -152,6 +164,13 @@ func TestWebPagesSkeleton(t *testing.T) {
 		"needs_changes: panelChanges",
 		"改后再审必须写批注",
 		"该候选页面已清理",
+		"max-width:10em",
+		"写批注…(要改、打回时必填)",
+		"panel-ok').className = 'btn '",
+		"if(e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;",
+		"goVariant(e.key === 'ArrowLeft' ? -1 : 1)",
+		"e.key === 'Escape'",
+		"(e.ctrlKey || e.metaKey) && e.key === 'Enter'",
 	)
 }
 
@@ -174,6 +193,48 @@ func TestWebVariantJSBranches(t *testing.T) {
 		"openPanel('reject')",
 		"'裁决失败: '",
 	)
+}
+
+// ---- 换设备打开与候选卡片 ----
+
+// 票 14~17:入口按钮样式首屏就位(不靠 share.js 懒注入);面板小屏可滚、
+// 关闭键常显;单地址无标签页;标签页下不重复名称;候选卡片整卡可点。
+func TestWebShareAndCardPolish(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+	id := mustSubmit(t, ts,
+		htmlVariant("方案A", "<p>a</p>"),
+		htmlVariant("方案B", "<p>b</p>"),
+	)
+	list := webBody(t, ts, "/")
+	detail := webBody(t, ts, "/s/"+id)
+	share := webAsset(t, ts, "/assets/share.js")
+
+	// 入口按钮样式写在两页自身 CSS 里:首屏即生效,点开面板前后按钮矩形不变
+	for name, body := range map[string]string{"列表页": list, "详情页": detail} {
+		mustContain(t, body, name, ".mockit-share-entry")
+	}
+	if strings.Contains(share, ".mockit-share-entry{") {
+		t.Fatal("入口按钮样式应移入页面 CSS,share.js 不再懒注入")
+	}
+
+	mustContain(t, share, "share.js",
+		"用手机扫码,或把链接复制到别的设备",
+		"addresses.length < 2",
+		"flex-direction:column",
+		"#share-body{flex:1 1 auto;min-height:0;overflow:auto",
+		"#share-close",
+		"addresses.length < 2 ? '<p class=\"share-kind\">'",
+		"window.mockitCopy = copyText",
+	)
+
+	// 候选卡片整卡是链接(html/zip 标签对用户无意义,不再渲染)
+	mustContain(t, detail, "详情页候选卡片",
+		"'<a class=\"vrow\" href=\"/s/' + id + '/v' + v.seq + '\">'",
+		"vrow:focus-visible",
+	)
+	if strings.Contains(detail, `class="kind"`) {
+		t.Fatal("详情页候选卡片不应再显示 html / zip 标签")
+	}
 }
 
 // ---- 票 06 · 底栏改版与底部批注面板 ----
@@ -231,7 +292,7 @@ func TestWebVariantReviewPanel(t *testing.T) {
 	// 显示草稿首行;已审态隐藏输入条。
 	mustContain(t, body, "壳页常驻批注输入条",
 		`id="note-entry"`,
-		"写批注…(打回必填)",
+		"写批注…(要改、打回时必填)",
 		"openPanel('')",
 		`id="panel-choose"`,
 		`id="panel-reject"`,
@@ -283,11 +344,19 @@ func TestWebDetailCommentFullText(t *testing.T) {
 	id := mustSubmit(t, ts, htmlVariant("方案A", "<p>a</p>"))
 	body := webBody(t, ts, "/s/"+id)
 
+	// 批注用小标题 + 正文,不再拼「批注:」前缀;换行保留,超长单词可折行
 	mustContain(t, body, "详情页批注",
+		`id="comment-block"`,
+		`class="comment-title"`,
 		`id="comment"`,
+		`class="comment-body"`,
 		"white-space:pre-wrap",
-		"'批注:' + s.comment",
+		"overflow-wrap:anywhere",
+		"$('comment').textContent = s.comment",
 	)
+	if strings.Contains(body, "'批注:' + s.comment") {
+		t.Fatal("详情页批注不应再拼接「批注:」前缀")
+	}
 }
 
 // ---- 票 05 · [hidden] 兜底规则防退化 ----
