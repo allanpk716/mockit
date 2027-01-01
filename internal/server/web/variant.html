@@ -392,7 +392,7 @@ function openPanel(decision, changes){
     ? '说明哪里不行、往哪改;批注必填'
     : panelChanges
     ? '方向就它了;写清要改什么,改完会再给你看一次'
-    : '批注可写可不写,可顺带补充“选这个但把 X 改一下”';
+    : '批注可写可不写;想让 AI 改完再给你看一次,请用「' + (multi ? '选它,要改' : '要改') + '」';
   $('panel-ok').textContent = isReject ? '确认打回' : (panelChanges ? '确认,要改' : '确认' + primary);
   /* 确认键与触发按钮同色:通过=蓝,要改=琥珀,打回=红 */
   $('panel-ok').className = 'btn ' + (isReject ? 'reject' : (panelChanges ? 'warn' : 'ok'));
