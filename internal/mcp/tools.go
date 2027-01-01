@@ -75,7 +75,7 @@ func toolDefs() []toolDef {
 	return []toolDef{
 		{
 			Name:        "mockit_submit",
-			Description: "提交 1~6 个候选 mock(单 HTML 或 zip)供用户对比拍板;返回提交 id 与全部审核链接(本机/局域网/虚拟局域网,任选一个能打开的)。拿到后须把全部审核链接原样给用户(每个地址单独一行、写明用途),由用户挑能打开的打开拍板。",
+			Description: "提交 1~6 个候选 mock(单 HTML 或 zip)供用户对比拍板;返回提交 id 与全部审核链接(本机/局域网/虚拟局域网,任选一个能打开的)。用户看不到工具返回内容:拿到后必须先发消息把全部审核链接原样给用户(每个地址单独一行、写明用途),由用户挑能打开的打开拍板。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -106,7 +106,7 @@ func toolDefs() []toolDef {
 		},
 		{
 			Name:        "mockit_get_review",
-			Description: "按提交 id 取回审核结果:状态/裁决/选中候选/批注。可选 wait(整数秒,0~600):已审或未传 wait 时立即返回;待审时挂起等待,用户一裁决即返回裁决与批注;等到超时返回的仍是待审状态,属正常结果,可再调一次继续等待。待审时结果附全部审核链接(本机/局域网/虚拟局域网),提醒用户时须把全部地址原样给出(每个地址单独一行、写明用途)。",
+			Description: "调用前先确认已经发消息把审核链接给了用户(用户看不到工具返回内容)。按提交 id 取回审核结果:状态/裁决/选中候选/批注。可选 wait(整数秒,0~600):已审或未传 wait 时立即返回;待审时挂起等待,用户一裁决即返回裁决与批注;等到超时返回的仍是待审状态,属正常结果,可再调一次继续等待。待审时结果附全部审核链接(本机/局域网/虚拟局域网),提醒用户时须把全部地址原样给出(每个地址单独一行、写明用途)。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -216,7 +216,10 @@ func (s *server) reviewLinks(b *strings.Builder, lk *lifecycle.Lock, path string
 
 // linkInstruction 是链接清单后的统一转告要求:全部地址都要给用户,
 // 由用户挑能打开的(弱 agent 容易只贴第一条)。
-const linkInstruction = "请把以上审核链接全部原样给用户(每个地址单独一行,写明用途),由用户挑能打开的。"
+//
+// 特别点明"用户看不到本结果":实测 agent 会拿到链接后直接挂起等待,
+// 一个字都没发给用户,双方互相干等。
+const linkInstruction = "用户看不到本工具的返回内容。现在先发一条消息,把以上审核链接全部原样给用户(每个地址单独一行,写明用途,由用户挑能打开的),发完再调 mockit_get_review 等待;不发就等,用户不知道要去审。"
 
 // ---- HTTP 薄封装 ----
 
