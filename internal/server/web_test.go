@@ -35,6 +35,19 @@ func mustContain(t *testing.T, page, name string, marks ...string) {
 	}
 }
 
+// webAsset GET 静态资源并要求 200 + JavaScript。
+func webAsset(t *testing.T, ts *httptest.Server, path string) string {
+	t.Helper()
+	resp := get(t, ts, path)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s 应 200,得 %d", path, resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Fatalf("GET %s Content-Type 应为 javascript,得 %q", path, ct)
+	}
+	return string(drain(t, resp))
+}
+
 func TestWebPagesSkeleton(t *testing.T) {
 	ts, _, _ := newTestServer(t)
 	id := mustSubmit(t, ts,
@@ -58,11 +71,15 @@ func TestWebPagesSkeleton(t *testing.T) {
 		// issue #2 回归:作者样式 #stage-msg{display:flex} 曾盖过 UA 的 [hidden],
 		// 空遮罩永久盖住 iframe 致候选页整页空白;各页须带 hidden 兜底
 		mustContain(t, p.body, p.name, `[hidden]{display:none!important}`)
-		// 验收:无任何外网资源引用(内联单文件,禁外部脚本/样式/绝对地址)
-		for _, bad := range []string{"http://", "https://", "<script src=", "<link "} {
+		// 验收:无任何外网资源引用(禁外部脚本/样式/绝对地址)。
+		// 唯一例外是同源相对路径 /assets/common.js(三页共用内嵌脚本)。
+		for _, bad := range []string{"http://", "https://", "<link "} {
 			if strings.Contains(p.body, bad) {
 				t.Fatalf("%s 含被禁的资源引用形态 %q", p.name, bad)
 			}
+		}
+		if strings.Contains(p.body, "<script src=") && !strings.Contains(p.body, `<script src="/assets/common.js"></script>`) {
+			t.Fatalf("%s 引用的脚本不是同源 common.js", p.name)
 		}
 	}
 
@@ -86,10 +103,22 @@ func TestWebPagesSkeleton(t *testing.T) {
 		"/api/pin",
 		`id="variants"`,
 		"页面已清理",
-		"通过",
-		"打回",
-		"选中",
 		"批注",
+		"decisionText(s)",
+		"上一轮的意见",
+		"已有新一轮",
+		"第 ' + s.round + ' 轮",
+	)
+
+	// 三页共用的裁决文案收敛在 common.js:页面引同源脚本,文案本体在此断言
+	common := webAsset(t, ts, "/assets/common.js")
+	mustContain(t, common, "common.js",
+		"function esc(",
+		"function fmtTime(",
+		"function decisionText(",
+		"'选中 候选 ' + s.chosen_variant + '·' + label",
+		"base += ',要改'",
+		"base = '未裁决'",
 	)
 
 	// 壳页:全屏 iframe 指 raw 入口、底部悬浮条、pill 切换、批注、提交与跳转、就地报错
@@ -105,6 +134,18 @@ func TestWebPagesSkeleton(t *testing.T) {
 		"'/raw/' + id + '/' + n + '/index.html'",
 		"/api/review",
 		"'/s/' + id",
+	)
+	// 三裁决按钮与「选它,要改」分支
+	mustContain(t, variant, pages[2].name,
+		`id="btn-warn"`,
+		`id="panel-warn"`,
+		"multi ? '选它,要改' : '要改'",
+		"'选它,要改'",
+		"'确认,要改'",
+		"'方向就它了;写清要改什么,改完会再给你看一次'",
+		"needs_changes: panelChanges",
+		"改后再审必须写批注",
+		"该候选页面已清理",
 	)
 }
 

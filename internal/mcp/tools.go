@@ -95,6 +95,10 @@ func toolDefs() []toolDef {
 							"required": []string{"label"},
 						},
 					},
+					"previous_id": map[string]any{
+						"type":        "string",
+						"description": "上一轮的提交 id;按上一轮批注修改后重新提交时填,首轮留空",
+					},
 				},
 				"required": []string{"title", "variants"},
 			},
@@ -284,9 +288,10 @@ type variantArg struct {
 }
 
 type submitArgs struct {
-	Title    string       `json:"title"`
-	Note     string       `json:"note"`
-	Variants []variantArg `json:"variants"`
+	Title      string       `json:"title"`
+	Note       string       `json:"note"`
+	Variants   []variantArg `json:"variants"`
+	PreviousID string       `json:"previous_id"`
 }
 
 type payloadVariant struct {
@@ -300,6 +305,7 @@ type submitPayload struct {
 	Note        string           `json:"note"`
 	ProjectKey  string           `json:"project_key"`
 	ProjectName string           `json:"project_name"`
+	PreviousID  string           `json:"previous_id"`
 	Variants    []payloadVariant `json:"variants"`
 }
 
@@ -328,6 +334,7 @@ func (s *server) toolSubmit(ctx context.Context, raw json.RawMessage) (string, b
 		Note:        a.Note,
 		ProjectKey:  project.Key,
 		ProjectName: project.Name,
+		PreviousID:  strings.TrimSpace(a.PreviousID),
 	}
 	for i, v := range a.Variants {
 		content, kind, err := variantContent(v)
@@ -450,8 +457,37 @@ type submissionJSON struct {
 	Status        string         `json:"status"`
 	Decision      string         `json:"decision"`
 	ChosenVariant any            `json:"chosen_variant"`
+	NeedsChanges  bool           `json:"needs_changes"`
 	Comment       string         `json:"comment"`
 	Variants      []variantBrief `json:"variants"`
+}
+
+// chosenSeq 提交裁决指向的候选序号:choose 取 chosen_variant;approve 视为
+// 唯一候选 seq=1;reject/未裁决返回 0。
+func chosenSeq(d submissionJSON) int {
+	switch d.Decision {
+	case "approve":
+		return 1
+	case "choose":
+		if n, ok := d.ChosenVariant.(float64); ok {
+			return int(n)
+		}
+	}
+	return 0
+}
+
+// chosenLabel 选中候选的标签(从候选清单里找;approve 视为 seq=1)。
+func chosenLabel(d submissionJSON) string {
+	seq := chosenSeq(d)
+	if seq < 1 {
+		return ""
+	}
+	for _, v := range d.Variants {
+		if v.Seq == seq {
+			return v.Label
+		}
+	}
+	return ""
 }
 
 type listArgs struct {
@@ -516,6 +552,10 @@ func (s *server) toolGetReview(ctx context.Context, raw json.RawMessage) (string
 	switch {
 	case d.Decision == "":
 		b.WriteString("裁决: (未裁决)\n")
+	case d.NeedsChanges:
+		// 改后再审:方向已定但须按批注修改;用一句人话写清指向,agent 不至于
+		// 误读成"已通过,直接实现"
+		fmt.Fprintf(&b, "裁决: 改后再审(方向定为候选 %d·%s)\n", chosenSeq(d), chosenLabel(d))
 	case d.Decision == "choose" && d.ChosenVariant != nil:
 		fmt.Fprintf(&b, "裁决: choose(选中候选 %v)\n", d.ChosenVariant)
 	default:
@@ -532,6 +572,22 @@ func (s *server) toolGetReview(ctx context.Context, raw json.RawMessage) (string
 			parts[i] = fmt.Sprintf("[%d] %s(%s)", v.Seq, v.Label, v.Kind)
 		}
 		fmt.Fprintf(&b, "候选: %s\n", strings.Join(parts, " "))
+	}
+	// 下一步:让 agent 不可能误解动作。待审不加(还没裁,谈不上下一步)。
+	switch {
+	case d.Status != "reviewed":
+		// 待审:不加下一步
+	case d.NeedsChanges:
+		fmt.Fprintf(&b, "下一步: 以候选 %d 为基础按批注修改,改完用 mockit_submit 重新提交(previous_id 填 %s),先不要开始正式实现\n", chosenSeq(d), d.ID)
+	case d.Decision == "approve" || d.Decision == "choose":
+		seq := chosenSeq(d)
+		if d.Comment != "" {
+			fmt.Fprintf(&b, "下一步: 按候选 %d 实现;批注里的补充一并处理\n", seq)
+		} else {
+			fmt.Fprintf(&b, "下一步: 按候选 %d 实现\n", seq)
+		}
+	case d.Decision == "reject":
+		fmt.Fprintf(&b, "下一步: 按批注重做候选,重新提交(previous_id 填 %s)\n", d.ID)
 	}
 	if d.Status == "pending" {
 		if pubBase, err := publicBaseURL(lk); err == nil {

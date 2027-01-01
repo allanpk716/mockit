@@ -35,6 +35,7 @@ type submitReq struct {
 	Note        string             `json:"note"` // 入库 submissions.note(随记录留档至决策保留期满)
 	ProjectKey  string             `json:"project_key"`
 	ProjectName string             `json:"project_name"`
+	PreviousID  string             `json:"previous_id"` // 上一轮提交 id;按上一轮批注修改后重交时填
 	Variants    []submitVariantReq `json:"variants"`
 }
 
@@ -49,6 +50,18 @@ type submitVariantReq struct {
 func (s *Server) createSubmission(req *submitReq) (*store.Submission, *apiError) {
 	if n := len(req.Variants); n < 1 || n > 6 {
 		return nil, &apiError{code: 400, msg: fmt.Sprintf("候选数应 1~6,得 %d", n)}
+	}
+	// previous_id:格式与存在性都在这里拦(不存在/非法一律同一句 400 文案,
+	// 不区分两种失败避免泄漏探测面);来源项目不同不拦——跨项目复用上一轮
+	// 结论是调用方自己的选择;上一轮仍待审也允许(agent 主动换新)。
+	req.PreviousID = strings.TrimSpace(req.PreviousID)
+	if req.PreviousID != "" {
+		if !validID(req.PreviousID) {
+			return nil, &apiError{code: 400, msg: "previous_id 对应的提交不存在"}
+		}
+		if _, err := s.store.Get(req.PreviousID); err != nil {
+			return nil, &apiError{code: 400, msg: "previous_id 对应的提交不存在"}
+		}
 	}
 
 	// 1) 预解码与校验(纯内存,未落盘前全拒)
@@ -129,7 +142,7 @@ func (s *Server) createSubmission(req *submitReq) (*store.Submission, *apiError)
 
 	// 4) 入库(候选登记,note 一并入库——留档 90 天,不随 14 天文件清理丢失);
 	//    失败回滚目录与记录
-	if err := s.store.CreateSubmission(id, req.Title, req.Note, req.ProjectKey, req.ProjectName); err != nil {
+	if err := s.store.CreateSubmission(id, req.Title, req.Note, req.ProjectKey, req.ProjectName, req.PreviousID); err != nil {
 		return fail(500, "入库失败: "+err.Error())
 	}
 	for i, p := range ps {
