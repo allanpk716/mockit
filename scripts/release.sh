@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mockit 发版组装脚本:交叉构建四平台二进制 + 收集三文档,归入 dist/release-v<版本>/,
+# mockit 发版组装脚本:交叉构建四平台二进制 + 收集文档与安装脚本,归入 dist/release-v<版本>/,
 # 最后打印(不执行)gh release create 命令。
 #
 # 纪律:本脚本不推送、不创建 release、不 force、不碰远端;实际发版是人工动作。
@@ -12,6 +12,13 @@
 set -euo pipefail
 
 fail() { echo "release: 错误: $*" >&2; exit 1; }
+
+# 只删树内文件再逐层 rmdir,避免 rm -rf 误删越界。
+remove_tree() {
+  [ -d "$1" ] || return 0
+  find "$1" -type f -exec rm -f {} +
+  find "$1" -depth -type d -exec rmdir {} +
+}
 
 # 脚本定位仓根,允许从任意目录调用
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -33,17 +40,19 @@ BINARIES=(
   mockit-darwin-arm64
   mockit-linux-amd64
 )
-DOCS=(
+EXTRA_FILES=(
   INSTALL.md
   AGENT-GUIDE.md
   skills/mockit/SKILL.md
+  scripts/install.sh
+  scripts/install.ps1
 )
 
 echo "==> mockit 发版组装:目标 tag ${TAG}(内嵌版本须为 ${EXPECTED_VERSION})"
 
 # ---------- ① 出厂检查:本地构建临时产物,运行 version,输出必须等于目标 tag 版本 ----------
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'remove_tree "$TMP_DIR"' EXIT
 FACTORY_BIN="$TMP_DIR/mockit-factory-check${HOST_EXE}"
 
 echo "==> 出厂检查:构建本机临时产物,核对 version 输出 = ${EXPECTED_VERSION}"
@@ -56,18 +65,18 @@ echo "    version 输出 ${BUILT_VERSION},与 ${TAG} 对齐。"
 
 # 三处 Version 常量一致性(main / internal/mcp / internal/server,防只改一处致 MCP 握手与 /ping 版本失真)
 for vf in main.go internal/mcp/mcp.go internal/server/server.go; do
-  cv="$(grep -oP 'const Version = "\K[^"]+' "$vf")"
+  cv="$(sed -n 's/^const Version = "\([^"]*\)".*/\1/p' "$vf")"
   [ "$cv" = "$EXPECTED_VERSION" ] || fail "Version 常量不一致:${vf} = \"${cv}\"(期望 ${EXPECTED_VERSION});三处须同步修改。"
 done
 echo "    三处 Version 常量一致,均为 ${EXPECTED_VERSION}。"
 
-# ---------- 前置:三文档齐备检查(缺失即明确报错,不进入耗时的交叉构建) ----------
-for doc in "${DOCS[@]}"; do
-  [ -f "$doc" ] || fail "缺文档:${doc} 不存在。发版四件套要求三文档齐备(仓根 INSTALL.md、AGENT-GUIDE.md、skills/mockit/SKILL.md),请先就位再组装。"
+# ---------- 前置:额外文件齐备检查(缺失即明确报错,不进入耗时的交叉构建) ----------
+for doc in "${EXTRA_FILES[@]}"; do
+  [ -f "$doc" ] || fail "缺文档:${doc} 不存在。发版资产要求文档与安装脚本齐备,请先就位再组装。"
 done
 
 # ---------- ② 四平台交叉构建(产物名沿用 dist 现名) ----------
-rm -rf "$RELEASE_DIR"
+remove_tree "$RELEASE_DIR"
 mkdir -p "$RELEASE_DIR"
 echo "==> 交叉构建四平台产物 → ${RELEASE_DIR}/"
 PLATFORMS=(
@@ -83,9 +92,9 @@ for i in "${!PLATFORMS[@]}"; do
   CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -o "${RELEASE_DIR}/${name}" .
 done
 
-# ---------- ③ 收集三文档(平铺归入 release 目录,与 gh release 资产面一致) ----------
-echo "==> 收集文档 → ${RELEASE_DIR}/"
-for doc in "${DOCS[@]}"; do
+# ---------- ③ 收集额外文件(平铺归入 release 目录,与 gh release 资产面一致) ----------
+echo "==> 收集文档与安装脚本 → ${RELEASE_DIR}/"
+for doc in "${EXTRA_FILES[@]}"; do
   cp "$doc" "$RELEASE_DIR/"
   echo "    ${doc} → $(basename "$doc")"
 done
@@ -94,7 +103,14 @@ done
 echo "==> 生成 SHA256SUMS.txt(四平台二进制)"
 (
   cd "$RELEASE_DIR"
-  sha256sum "${BINARIES[@]}" > SHA256SUMS.txt
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${BINARIES[@]}" > SHA256SUMS.txt
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${BINARIES[@]}" > SHA256SUMS.txt
+  else
+    printf '%s\n' "release: 错误: 需要 sha256sum 或 shasum -a 256 生成校验清单" >&2
+    exit 1
+  fi
 )
 
 # ---------- ④ 打印发版命令(不执行;发版是人工动作) ----------
@@ -111,8 +127,10 @@ done
 echo "        ${RELEASE_DIR}/INSTALL.md \\"
 echo "        ${RELEASE_DIR}/AGENT-GUIDE.md \\"
 echo "        ${RELEASE_DIR}/SKILL.md \\"
+echo "        ${RELEASE_DIR}/install.sh \\"
+echo "        ${RELEASE_DIR}/install.ps1 \\"
 echo "        ${RELEASE_DIR}/SHA256SUMS.txt \\"
 echo "        --title \"mockit ${TAG}\" \\"
-echo "        --notes \"mock 页面审核闭环服务 ${TAG}:四平台二进制 + INSTALL.md(安装引导)+ AGENT-GUIDE.md(agent 使用指南)+ SKILL.md(技能文件),SHA256SUMS.txt 供下载后核对,安装请让目标机器 agent 按最新 release 的 INSTALL.md 执行。\""
+echo "        --notes \"mock 页面审核闭环服务 ${TAG}:四平台二进制 + INSTALL.md(安装引导)+ AGENT-GUIDE.md(agent 使用指南)+ SKILL.md(技能文件)+ install.sh/install.ps1(一条命令安装),SHA256SUMS.txt 供下载后核对,安装请让目标机器 agent 按最新 release 的 INSTALL.md 执行。\""
 echo
 echo "提醒:实际创建 release 是人工动作(需网络与 gh 登录),请人工核对上述命令后再执行。"

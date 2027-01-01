@@ -30,3 +30,5 @@ release:
     - glob: ./INSTALL.md
     - glob: ./AGENT-GUIDE.md
     - glob: ./skills/mockit/SKILL.md
+    - glob: ./scripts/install.sh
+    - glob: ./scripts/install.ps1
