@@ -7,7 +7,7 @@ $TemporaryDirectory = Join-Path ([IO.Path]::GetTempPath()) ("mockit-install-test
 $HomeDirectory = Join-Path $TemporaryDirectory "home"
 $StubBin = Join-Path $TemporaryDirectory "stub-bin"
 $ReleaseRoot = Join-Path $TemporaryDirectory "release"
-$ReleaseDirectory = Join-Path $ReleaseRoot "download/vtest"
+$ReleaseDirectory = Join-Path $ReleaseRoot "download/v0.0.1"
 $Server = $null
 $OldHome = $env:USERPROFILE
 $OldLocalAppData = $env:LOCALAPPDATA
@@ -47,7 +47,7 @@ try {
     $Ready = $false
     for ($i = 0; $i -lt 50; $i++) {
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri "${Prefix}download/vtest/SHA256SUMS.txt" | Out-Null
+            Invoke-WebRequest -UseBasicParsing -Uri "${Prefix}download/v0.0.1/SHA256SUMS.txt" | Out-Null
             $Ready = $true
             break
         } catch {
@@ -61,7 +61,7 @@ try {
     $env:USERPROFILE = $HomeDirectory
     $env:LOCALAPPDATA = $HomeDirectory
     $env:MOCKIT_BASE_URL = $Prefix.TrimEnd("/")
-    $env:MOCKIT_VERSION = "vtest"
+    $env:MOCKIT_VERSION = "v0.0.1"
     $env:PATH = "$StubBin;C:\Windows\System32;C:\Windows"
     & (Join-Path $PSScriptRoot "install.ps1")
     if ($LASTEXITCODE -ne 0) {
