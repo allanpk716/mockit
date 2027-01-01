@@ -79,7 +79,7 @@ func TestGetReviewWaitPassthrough(t *testing.T) {
 		if want := "wait=" + strconv.Itoa(w); gotQuery != want {
 			t.Fatalf("wait=%d 应透传查询串 %q,得 %q", w, want, gotQuery)
 		}
-		wantURL := fmt.Sprintf("审核链接: http://phone.test:%d/s/ab12cd", port)
+		wantURL := fmt.Sprintf("  局域网: http://phone.test:%d/s/ab12cd", port)
 		if !strings.Contains(text, "pending(待审)") || !strings.Contains(text, wantURL) {
 			t.Fatalf("wait=%d 待审返回应附审核链接:\n%s", w, text)
 		}

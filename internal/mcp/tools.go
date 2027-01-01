@@ -4,8 +4,9 @@ package mcp
 // mockit_upgrade)与 serve 定位;mockit_upgrade 实现在 upgrade_tool.go。
 //
 // URL 红线(F1 由 D16 取代后的现行口径,票 09):
-//   - submit 成功输出对外 URL:http:// + lock.base_host + : + 实例锁实际
-//     端口(D16 唯一拼接规则;IPv6 加方括号,F8)——这是产品输出,允许;
+//   - submit / get_review 成功输出对外 URL:实时枚举的全部候选地址
+//     (本机/局域网/虚拟局域网/固定地址)+ 实例锁实际端口(IPv6 加方括号,
+//     F8)——这是产品输出,允许;
 //   - 一切错误文案不得携带内部 URL(127.0.0.1 环回等,经 errText 清洗);
 //   - get_review 待审时附审核链接(F6 修订,见 docs/adr/0002);已审结果与
 //     list 不含 URL。
@@ -18,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"mockit/internal/lifecycle"
+	"mockit/internal/netaddr"
 	"mockit/internal/upgrade"
 )
 
@@ -74,7 +75,7 @@ func toolDefs() []toolDef {
 	return []toolDef{
 		{
 			Name:        "mockit_submit",
-			Description: "提交 1~6 个候选 mock(单 HTML 或 zip)供用户对比拍板;返回提交 id、审核链接与各候选链接(手机可达;无法确定对外地址时报错,请提示用户在 config 配 external_url)。拿到后须把审核链接原样(完整地址、单独一行)给用户,请其在手机或电脑上打开拍板。",
+			Description: "提交 1~6 个候选 mock(单 HTML 或 zip)供用户对比拍板;返回提交 id 与全部审核链接(本机/局域网/虚拟局域网,任选一个能打开的)。拿到后须把全部审核链接原样给用户(每个地址单独一行、写明用途),由用户挑能打开的打开拍板。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -101,7 +102,7 @@ func toolDefs() []toolDef {
 		},
 		{
 			Name:        "mockit_get_review",
-			Description: "按提交 id 取回审核结果:状态/裁决/选中候选/批注。可选 wait(整数秒,0~600):已审或未传 wait 时立即返回;待审时挂起等待,用户一裁决即返回裁决与批注;等到超时返回的仍是待审状态,属正常结果,可再调一次继续等待。待审时结果附审核链接,提醒用户时须一并给出。",
+			Description: "按提交 id 取回审核结果:状态/裁决/选中候选/批注。可选 wait(整数秒,0~600):已审或未传 wait 时立即返回;待审时挂起等待,用户一裁决即返回裁决与批注;等到超时返回的仍是待审状态,属正常结果,可再调一次继续等待。待审时结果附全部审核链接(本机/局域网/虚拟局域网),提醒用户时须把全部地址原样给出(每个地址单独一行、写明用途)。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -191,17 +192,27 @@ func apiBase(lk *lifecycle.Lock) string {
 	return fmt.Sprintf("http://127.0.0.1:%d", lk.Port)
 }
 
-// publicBaseURL 按 D16 唯一拼接规则构造对外基址:
-// http:// + 主机名(lock.base_host)+ : + 实例锁实际端口。
-// IPv6 字面量经 net.JoinHostPort 自动序列化为 http://[address]:port(F8/RFC 3986)。
-// base_host 为空(歧义/零命中且未配置 external_url)→ 明确报错,
-// 绝不默默退化 127.0.0.1/机器名。
-func publicBaseURL(lk *lifecycle.Lock) (string, error) {
-	if lk == nil || lk.BaseHost == "" {
-		return "", errors.New("无法确定手机可达地址,请在 config 配 external_url(只填域名或 IP,不带端口)")
+// reviewLinks 把实时枚举的全部候选地址按统一格式写进结果文本:
+// 每个地址两行(链接 + 用途说明);转告要求由 linkInstruction 单独追加,
+// submit 的候选清单可以插在两者之间。
+// 端口取实例锁实际端口(漂移自动跟随);地址枚举失败时 netaddr 仍会给
+// local,不会出现“无法确定手机可达地址”的失败。
+func (s *server) reviewLinks(b *strings.Builder, lk *lifecycle.Lock, path string) {
+	addrs := s.listAddresses(s.cfg.ExternalURL, s.cfg.Addr)
+	if len(addrs) == 0 {
+		// 防御:netaddr.List 承诺非空,注入桩给出空清单时也别让文本残缺。
+		fmt.Fprintf(b, "审核链接: http://127.0.0.1:%d%s\n", lk.Port, path)
+	} else {
+		b.WriteString("审核链接(任选一个能打开的):\n")
+		for _, a := range addrs {
+			fmt.Fprintf(b, "  %s: %s\n    %s\n", a.Kind.Label(), netaddr.URL(a, lk.Port, path), a.Kind.Hint())
+		}
 	}
-	return "http://" + net.JoinHostPort(lk.BaseHost, strconv.Itoa(lk.Port)), nil
 }
+
+// linkInstruction 是链接清单后的统一转告要求:全部地址都要给用户,
+// 由用户挑能打开的(弱 agent 容易只贴第一条)。
+const linkInstruction = "请把以上审核链接全部原样给用户(每个地址单独一行,写明用途),由用户挑能打开的。"
 
 // ---- HTTP 薄封装 ----
 
@@ -340,13 +351,9 @@ func (s *server) toolSubmit(ctx context.Context, raw json.RawMessage) (string, b
 			ContentB64: base64.StdEncoding.EncodeToString(content),
 		})
 	}
-	// 先定位 serve 并确认对外基址可拼(票 09):不可定时报错且不发提交,
-	// 避免产生一条用户拿不到链接的孤儿提交。
+	// 先定位 serve(票 08 ensure 协议)。地址在提交成功后按返回 id 实时
+	// 枚举——先拼后发会在“地址枚举失败”时白白拦下一条本机可审的提交。
 	lk, err := s.resolveLock()
-	if err != nil {
-		return err.Error(), true
-	}
-	pubBase, err := publicBaseURL(lk)
 	if err != nil {
 		return err.Error(), true
 	}
@@ -365,22 +372,24 @@ func (s *server) toolSubmit(ctx context.Context, raw json.RawMessage) (string, b
 	if err := json.Unmarshal(respBody, &r); err != nil {
 		return "提交响应解析失败: " + err.Error(), true
 	}
-	// 票 09/D16:submit 结果出 URL(产品输出,允许);页面路由 /s/{id} 与
-	// /s/{id}/v{seq}。端口已含在 pubBase(实例锁实际端口)。
+	// 票 09/D16:submit 结果出 URL(产品输出,允许);页面路由 /s/{id}。
+	// 列出全部候选地址由用户挑,候选链接不再逐个列(审核页里就能进,
+	// 3×N 条链接只会淹没对话)。
 	var b strings.Builder
-	fmt.Fprintf(&b, "已提交:id=%s 状态=%s 候选数=%d\n来源项目: %s\n审核链接: %s/s/%s",
-		r.ID, statusText(r.Status), len(r.Variants), projectName(project.Name), pubBase, r.ID)
+	fmt.Fprintf(&b, "已提交:id=%s 状态=%s 候选数=%d\n来源项目: %s\n",
+		r.ID, statusText(r.Status), len(r.Variants), projectName(project.Name))
+	s.reviewLinks(&b, lk, "/s/"+r.ID)
 	if len(r.Variants) > 0 {
-		b.WriteString("\n候选链接:")
+		b.WriteString("候选:\n")
 		for _, v := range r.Variants {
-			u := fmt.Sprintf("%s/s/%s/v%d", pubBase, r.ID, v.Seq)
 			if v.Label != "" {
-				fmt.Fprintf(&b, "\n  [%d] %s: %s", v.Seq, v.Label, u)
+				fmt.Fprintf(&b, "  [%d] %s\n", v.Seq, v.Label)
 			} else {
-				fmt.Fprintf(&b, "\n  [%d] %s", v.Seq, u)
+				fmt.Fprintf(&b, "  [%d]\n", v.Seq)
 			}
 		}
 	}
+	b.WriteString(linkInstruction)
 	return b.String(), false
 }
 
@@ -534,9 +543,9 @@ func (s *server) toolGetReview(ctx context.Context, raw json.RawMessage) (string
 		fmt.Fprintf(&b, "候选: %s\n", strings.Join(parts, " "))
 	}
 	if d.Status == "pending" {
-		if pubBase, err := publicBaseURL(lk); err == nil {
-			fmt.Fprintf(&b, "审核链接: %s/s/%s", pubBase, d.ID)
-		}
+		b.WriteString("\n")
+		s.reviewLinks(&b, lk, "/s/"+d.ID)
+		b.WriteString(linkInstruction)
 	}
 	return b.String(), false
 }

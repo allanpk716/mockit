@@ -58,8 +58,9 @@ func TestWebPagesSkeleton(t *testing.T) {
 		// issue #2 回归:作者样式 #stage-msg{display:flex} 曾盖过 UA 的 [hidden],
 		// 空遮罩永久盖住 iframe 致候选页整页空白;各页须带 hidden 兜底
 		mustContain(t, p.body, p.name, `[hidden]{display:none!important}`)
-		// 验收:无任何外网资源引用(内联单文件,禁外部脚本/样式/绝对地址)
-		for _, bad := range []string{"http://", "https://", "<script src=", "<link "} {
+		// 验收:无任何外网资源引用;「换设备打开」允许同源相对脚本
+		// /assets/share.js(两页共用,不复制两份),外部脚本/样式仍禁止
+		for _, bad := range []string{"http://", "https://", `<script src="http`, `<script src="//`, `<script src="https`, "<link "} {
 			if strings.Contains(p.body, bad) {
 				t.Fatalf("%s 含被禁的资源引用形态 %q", p.name, bad)
 			}
@@ -70,6 +71,9 @@ func TestWebPagesSkeleton(t *testing.T) {
 	list := pages[0].body
 	mustContain(t, list, pages[0].name,
 		`data-page="list"`,
+		`class="mockit-share-entry"`,
+		`data-share-path="/"`,
+		`<script src="/assets/share.js"></script>`,
 		"/api/submissions",
 		"/api/pin",
 		`id="empty"`,
@@ -82,6 +86,9 @@ func TestWebPagesSkeleton(t *testing.T) {
 	detail := pages[1].body
 	mustContain(t, detail, pages[1].name,
 		`data-page="detail"`,
+		`id="share"`,
+		`class="mockit-share-entry"`,
+		`<script src="/assets/share.js"></script>`,
 		"'/api/submissions/' + id",
 		"/api/pin",
 		`id="variants"`,

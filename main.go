@@ -45,6 +45,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "config:", err)
 			os.Exit(1)
 		}
+		// --detach 是 MCP 拉起 serve 的两级中间进程(见 internal/mcp/detach.go):
+		// 拉起真正 serve 后立即退出,让 serve 脱离 MCP 进程树。
+		if mcp.HasDetachFlag(os.Args[2:]) {
+			os.Exit(mcp.DetachServe(cfg))
+		}
 		os.Exit(server.Serve(cfg))
 	case "mcp":
 		cfg, err := config.Load(os.Args[2:])

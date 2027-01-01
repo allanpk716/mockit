@@ -1,15 +1,11 @@
 package server
 
-// 对外基址主机(票 09/D16)测试:
-//   - pickNetBirdHost:100.64.0.0/10 唯一命中/零命中/多命中歧义/只认 IPv4;
-//   - Serve 级:external_url 优先于探测、探测唯一命中写入 lock、歧义/零命中
-//     留空但 server 照常启动、非法 external_url 启动即退出码 1。
-// 单测不依赖真实网卡:枚举函数 interfaceAddrs 注入(包级变量,串行测试安全)。
+// base_host 测试(兼容旧版 MCP):选取优先级 external_url > vpn > lan >
+// 127.0.0.1,且随 listenAddr 约束;Serve 级验证真实写入 server.lock。
+// 地址枚举一律注入,单测不依赖真实网卡。
 
 import (
-	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,64 +14,110 @@ import (
 
 	"mockit/internal/config"
 	"mockit/internal/lifecycle"
+	"mockit/internal/netaddr"
 )
 
-func TestPickNetBirdHost(t *testing.T) {
+// TestPickBaseHost 覆盖选取优先级与 listenAddr 约束。
+func TestPickBaseHost(t *testing.T) {
 	cases := []struct {
-		name  string
-		addrs []string
-		want  string
+		name       string
+		external   string
+		listenAddr string
+		list       []netaddr.Address
+		want       string
 	}{
-		{"唯一命中忽略段外地址", []string{"192.168.1.10", "100.100.1.5"}, "100.100.1.5"},
-		{"零命中", []string{"192.168.1.10", "10.0.0.2"}, ""},
-		{"多命中即歧义", []string{"100.100.1.5", "100.100.2.9"}, ""},
-		{"空清单", nil, ""},
-		{"只认IPv4不认IPv6", []string{"fd00::1", "100.100.1.5"}, "100.100.1.5"},
-		{"段下界外100.63", []string{"100.63.255.255"}, ""},
-		{"段下界内100.64", []string{"100.64.0.1"}, "100.64.0.1"},
-		{"段上界内100.127", []string{"100.127.255.255"}, "100.127.255.255"},
-		{"段上界外100.128", []string{"100.128.0.1"}, ""},
+		{
+			name:     "external_url最高",
+			external: "review.example.com",
+			list: []netaddr.Address{
+				{Kind: netaddr.KindConfigured, Host: "review.example.com"},
+				{Kind: netaddr.KindLocal, Host: "127.0.0.1"},
+				{Kind: netaddr.KindLAN, Host: "192.168.1.20"},
+				{Kind: netaddr.KindVPN, Host: "100.64.1.2"},
+			},
+			want: "review.example.com",
+		},
+		{
+			name: "vpn优先于lan",
+			list: []netaddr.Address{
+				{Kind: netaddr.KindLocal, Host: "127.0.0.1"},
+				{Kind: netaddr.KindLAN, Host: "192.168.1.20"},
+				{Kind: netaddr.KindVPN, Host: "100.64.1.2"},
+				{Kind: netaddr.KindVPN, Host: "100.64.9.9"},
+			},
+			want: "100.64.1.2",
+		},
+		{
+			name: "无vpn取第一个lan",
+			list: []netaddr.Address{
+				{Kind: netaddr.KindLocal, Host: "127.0.0.1"},
+				{Kind: netaddr.KindLAN, Host: "192.168.1.20"},
+				{Kind: netaddr.KindLAN, Host: "10.0.0.5"},
+			},
+			want: "192.168.1.20",
+		},
+		{
+			name: "只剩local回退127",
+			list: []netaddr.Address{
+				{Kind: netaddr.KindLocal, Host: "127.0.0.1"},
+			},
+			want: "127.0.0.1",
+		},
+		{
+			name:       "回环监听只有本机",
+			listenAddr: "127.0.0.1",
+			list: []netaddr.Address{
+				{Kind: netaddr.KindConfigured, Host: "review.example.com"},
+				{Kind: netaddr.KindLocal, Host: "127.0.0.1"},
+			},
+			want: "review.example.com",
+		},
+		{
+			name:       "回环监听无配置回退127",
+			listenAddr: "127.0.0.1",
+			list: []netaddr.Address{
+				{Kind: netaddr.KindLocal, Host: "127.0.0.1"},
+			},
+			want: "127.0.0.1",
+		},
+		{
+			name:       "具体IP监听取该地址",
+			listenAddr: "192.168.1.20",
+			list: []netaddr.Address{
+				{Kind: netaddr.KindConfigured, Host: "review.example.com"},
+				{Kind: netaddr.KindLAN, Host: "192.168.1.20"},
+			},
+			want: "review.example.com",
+		},
+		{
+			name:       "具体IP监听无配置取该IP",
+			listenAddr: "192.168.1.20",
+			list: []netaddr.Address{
+				{Kind: netaddr.KindLAN, Host: "192.168.1.20"},
+			},
+			want: "192.168.1.20",
+		},
 	}
 	for _, c := range cases {
-		var ips []net.IP
-		for _, s := range c.addrs {
-			ips = append(ips, net.ParseIP(s))
-		}
-		if got := pickNetBirdHost(ips); got != c.want {
-			t.Errorf("%s: pickNetBirdHost(%v) = %q, want %q", c.name, c.addrs, got, c.want)
-		}
+		old := listAddresses
+		listAddresses = func(string, string) []netaddr.Address { return c.list }
+		func() {
+			defer func() { listAddresses = old }()
+			if got := pickBaseHost(c.external, c.listenAddr); got != c.want {
+				t.Errorf("%s: pickBaseHost = %q, want %q", c.name, got, c.want)
+			}
+		}()
+		listAddresses = old
 	}
 }
 
-// 枚举失败(如系统调用报错)视为零命中,不惊动启动。
-func TestDetectBaseHostEnumFailure(t *testing.T) {
-	old := interfaceAddrs
-	interfaceAddrs = func() ([]net.IP, error) { return nil, errors.New("枚举失败") }
-	t.Cleanup(func() { interfaceAddrs = old })
-	if got := detectBaseHost(); got != "" {
-		t.Fatalf("枚举失败应返回空, 得 %q", got)
-	}
-}
-
-// injectAddrs 注入网卡地址清单并注册还原。
-func injectAddrs(t *testing.T, addrs []string) {
-	t.Helper()
-	old := interfaceAddrs
-	interfaceAddrs = func() ([]net.IP, error) {
-		out := make([]net.IP, 0, len(addrs))
-		for _, s := range addrs {
-			out = append(out, net.ParseIP(s))
-		}
-		return out, nil
-	}
-	t.Cleanup(func() { interfaceAddrs = old })
-}
-
-// serveUntilLock 起一个真实 serve(注入网卡探测),等 lock 写好即返回;
+// serveUntilList 起一个真实 serve(注入地址枚举),等 lock 写好即返回;
 // 测试收尾自动 shutdown 并等 Serve 返回。
-func serveUntilLock(t *testing.T, cfg *config.Config, addrs []string) *lifecycle.Lock {
+func serveUntilList(t *testing.T, cfg *config.Config, list func() []netaddr.Address) *lifecycle.Lock {
 	t.Helper()
-	injectAddrs(t, addrs)
+	old := listAddresses
+	listAddresses = func(string, string) []netaddr.Address { return list() }
+	t.Cleanup(func() { listAddresses = old })
 	codeCh := make(chan int, 1)
 	go func() { codeCh <- Serve(cfg) }()
 	t.Cleanup(func() {
@@ -91,43 +133,59 @@ func serveUntilLock(t *testing.T, cfg *config.Config, addrs []string) *lifecycle
 	return waitLock(t, cfg.DataDir, 10*time.Second)
 }
 
-func baseHostCfg(t *testing.T, externalURL string) *config.Config {
+func baseHostCfg(t *testing.T, externalURL, addr string) *config.Config {
 	t.Helper()
 	return &config.Config{
-		Port: freeDriftBase(t), Addr: "127.0.0.1", DataDir: t.TempDir(),
+		Port: freeDriftBase(t), Addr: addr, DataDir: t.TempDir(),
 		ExternalURL:       externalURL,
 		PageRetentionDays: 14, DecisionRetentionD: 90,
 	}
 }
 
-// 第一层优先:external_url 已配置时,探测结果即使唯一命中也不采用。
-func TestServeExternalURLWinsOverDetection(t *testing.T) {
-	cfg := baseHostCfg(t, "review.example.com")
-	lk := serveUntilLock(t, cfg, []string{"192.168.9.9", "100.100.1.5"})
+// external_url 已在启动时校验,优先写入 lock(旧 MCP 拿它拼链接)。
+func TestServeExternalURLWins(t *testing.T) {
+	cfg := baseHostCfg(t, "review.example.com", "127.0.0.1")
+	lk := serveUntilList(t, cfg, func() []netaddr.Address {
+		return []netaddr.Address{
+			{Kind: netaddr.KindConfigured, Host: "review.example.com"},
+			{Kind: netaddr.KindLocal, Host: "127.0.0.1"},
+		}
+	})
 	if lk.BaseHost != "review.example.com" {
-		t.Fatalf("lock.base_host = %q, want external_url 原样", lk.BaseHost)
+		t.Fatalf("lock.base_host = %q, want external_url", lk.BaseHost)
 	}
 }
 
-// 第二层:未配置时探测 NetBird 段唯一命中 IPv4 写入 lock。
-func TestServeDetectsUniqueNetBirdHost(t *testing.T) {
-	cfg := baseHostCfg(t, "")
-	lk := serveUntilLock(t, cfg, []string{"192.168.9.9", "fe80::1", "100.100.1.5"})
-	if lk.BaseHost != "100.100.1.5" {
-		t.Fatalf("lock.base_host = %q, want 探测唯一命中 100.100.1.5", lk.BaseHost)
+// 未配置 external_url 时 vpn 优先于 lan(手机最可能经虚拟局域网可达)。
+func TestServeVPNPreferredOverLAN(t *testing.T) {
+	cfg := baseHostCfg(t, "", "0.0.0.0")
+	lk := serveUntilList(t, cfg, func() []netaddr.Address {
+		return []netaddr.Address{
+			{Kind: netaddr.KindLocal, Host: "127.0.0.1"},
+			{Kind: netaddr.KindLAN, Host: "192.168.1.20"},
+			{Kind: netaddr.KindVPN, Host: "100.64.1.2"},
+		}
+	})
+	if lk.BaseHost != "100.64.1.2" {
+		t.Fatalf("lock.base_host = %q, want 第一个 vpn 100.64.1.2", lk.BaseHost)
 	}
 }
 
-// 第三层:歧义留空,但 server 照常启动、页面照常可审(仅 submit 侧报错)。
-func TestServeAmbiguousDetectionLeavesBaseHostEmptyButServes(t *testing.T) {
-	cfg := baseHostCfg(t, "")
-	lk := serveUntilLock(t, cfg, []string{"100.100.1.5", "100.100.2.9"})
-	if lk.BaseHost != "" {
-		t.Fatalf("lock.base_host = %q, 多命中应留空", lk.BaseHost)
+// 无 vpn 时取第一个 lan;server 照常启动(不再“歧义留空”)。
+func TestServeLANFallback(t *testing.T) {
+	cfg := baseHostCfg(t, "", "0.0.0.0")
+	lk := serveUntilList(t, cfg, func() []netaddr.Address {
+		return []netaddr.Address{
+			{Kind: netaddr.KindLocal, Host: "127.0.0.1"},
+			{Kind: netaddr.KindLAN, Host: "192.168.1.20"},
+		}
+	})
+	if lk.BaseHost != "192.168.1.20" {
+		t.Fatalf("lock.base_host = %q, want 第一个 lan", lk.BaseHost)
 	}
 	resp, err := localClient().Get(fmt.Sprintf("http://127.0.0.1:%d/ping", lk.Port))
 	if err != nil {
-		t.Fatalf("歧义时 server 应照常启动: %v", err)
+		t.Fatalf("server 应照常启动: %v", err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -135,19 +193,15 @@ func TestServeAmbiguousDetectionLeavesBaseHostEmptyButServes(t *testing.T) {
 	}
 }
 
-// 零命中同样留空。
-func TestServeZeroHitLeavesBaseHostEmpty(t *testing.T) {
-	cfg := baseHostCfg(t, "")
-	lk := serveUntilLock(t, cfg, []string{"192.168.9.9"})
-	if lk.BaseHost != "" {
-		t.Fatalf("lock.base_host = %q, 零命中应留空", lk.BaseHost)
-	}
-}
-
-// external_url 允许裸 IPv6,原样写入 lock(方括号序列化属 URL 拼接层,F8)。
+// external_url 允许裸 IPv6,原样写入 lock(方括号序列化属 URL 拼接层)。
 func TestServeIPv6ExternalURLAsBaseHost(t *testing.T) {
-	cfg := baseHostCfg(t, "fd00::1")
-	lk := serveUntilLock(t, cfg, nil)
+	cfg := baseHostCfg(t, "fd00::1", "127.0.0.1")
+	lk := serveUntilList(t, cfg, func() []netaddr.Address {
+		return []netaddr.Address{
+			{Kind: netaddr.KindConfigured, Host: "fd00::1"},
+			{Kind: netaddr.KindLocal, Host: "127.0.0.1"},
+		}
+	})
 	if lk.BaseHost != "fd00::1" {
 		t.Fatalf("lock.base_host = %q, want fd00::1", lk.BaseHost)
 	}

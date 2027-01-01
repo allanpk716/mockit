@@ -21,7 +21,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -100,17 +99,11 @@ func Serve(cfg *config.Config) int {
 		ln.Close()
 		return 1
 	}
-	// 对外基址主机(票 09/D16 三层):external_url 已在启动时校验,直接用
-	// (与校验同口径 TrimSpace);未配置则探测 NetBird 段唯一命中;
-	// 歧义/零命中留空——server 照常启动,仅 submit 侧在基址不可定时报错。
-	baseHost := strings.TrimSpace(cfg.ExternalURL)
-	if baseHost == "" {
-		if baseHost = detectBaseHost(); baseHost == "" {
-			lg.Println("未配置 external_url 且 100.64.0.0/10 无唯一命中,base_host 留空:submit 将报无法确定手机可达地址")
-		} else {
-			lg.Printf("base_host 取探测地址: %s", baseHost)
-		}
-	}
+	// base_host 仅服务旧版 MCP(0.4.0 拼单条链接用);新版工具输出与页面
+	// 都实时枚举全部地址。选值:external_url > vpn > lan > 127.0.0.1,
+	// 保证旧 MCP 在任何网络环境都能拼出一条大概率可达的链接。
+	baseHost := pickBaseHost(cfg.ExternalURL, cfg.Addr)
+	lg.Printf("base_host=%s", baseHost)
 	guard, err := acquireInstance(cfg.DataDir, port, token, baseHost, lg)
 	if err != nil {
 		lg.Printf("写实例锁失败,关闭监听退出: %v", err)
@@ -120,6 +113,8 @@ func Serve(cfg *config.Config) int {
 	defer guard.Release()
 
 	s := newServer(cfg.DataDir, st, token, lg)
+	// 「换设备打开」需要实时地址与实际监听端口(漂移后的),在起 HTTP 前装好。
+	s.addrs.set(cfg.ExternalURL, cfg.Addr, port)
 	httpSrv := &http.Server{Handler: s.Handler()}
 
 	sigCh := make(chan os.Signal, 1)

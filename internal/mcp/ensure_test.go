@@ -70,22 +70,26 @@ func writeLock(t *testing.T, dir string, l *lifecycle.Lock) {
 	}
 }
 
-// aliveChild 造一个"进程活着"的假子进程句柄;stop 后视为退出。
-type aliveChild struct {
-	done chan error
-}
-
-func newAliveChild() *aliveChild       { return &aliveChild{done: make(chan error, 1)} }
-func (c *aliveChild) proc() *childProc { return &childProc{done: c.done} }
-func (c *aliveChild) exit()            { close(c.done) }
-
 // spawnNever 造一个绝不应被调到的 spawn 桩。
 func spawnNever(t *testing.T) spawnFunc {
 	t.Helper()
-	return func() (*childProc, error) {
+	return func() (int, error) {
 		t.Error("不应发生 spawn")
-		return nil, errors.New("不应 spawn")
+		return 0, errors.New("不应 spawn")
 	}
+}
+
+// spawnAlive 拉起桩:返回本进程 pid,模拟拉起的 serve 一直存活。
+func spawnAlive(t *testing.T) spawnFunc {
+	t.Helper()
+	return func() (int, error) { return os.Getpid(), nil }
+}
+
+// spawnDead 拉起桩:返回死 pid,模拟 serve 启动即退出。
+func spawnDead(t *testing.T) spawnFunc {
+	t.Helper()
+	dead := findDeadPID(t)
+	return func() (int, error) { return dead, nil }
 }
 
 // shortenEnsureTimeouts 把超时常量缩到测试量级,测毕恢复。
@@ -129,13 +133,12 @@ func TestEnsureColdStartSpawnsAndWaitsReady(t *testing.T) {
 	shortenEnsureTimeouts(t)
 	port := pingServer(t, Version)
 	dir := t.TempDir()
-	child := newAliveChild()
 	spawnCalls := 0
-	spawn := func() (*childProc, error) {
+	spawn := func() (int, error) {
 		spawnCalls++
 		// 假 serve:写 lock(活 pid)后进入服务
 		writeLock(t, dir, &lifecycle.Lock{Port: port, PID: os.Getpid(), Version: Version, Token: "tok"})
-		return child.proc(), nil
+		return os.Getpid(), nil
 	}
 
 	lk, err := ensureServer(&config.Config{DataDir: dir}, spawn)
@@ -151,7 +154,6 @@ func TestEnsureColdStartSpawnsAndWaitsReady(t *testing.T) {
 		t.Fatalf("ensure 返回后 start.lock 应已释放: %v", err)
 	}
 	g.Release()
-	child.exit()
 }
 
 // 验收场景 1:双 MCP 同时冷启动,只产生一个 serve;后来者在 start.lock
@@ -163,14 +165,14 @@ func TestEnsureDoubleColdStartSingleSpawn(t *testing.T) {
 
 	var calls int32
 	var mu sync.Mutex // 串行化桩内的 lock 写入
-	spawn := func() (*childProc, error) {
+	spawn := func() (int, error) {
 		if atomic.AddInt32(&calls, 1) > 1 {
-			return nil, errors.New("第二个冷启动不应再 spawn")
+			return 0, errors.New("第二个冷启动不应再 spawn")
 		}
 		mu.Lock()
 		defer mu.Unlock()
 		writeLock(t, dir, &lifecycle.Lock{Port: port, PID: os.Getpid(), Version: Version, Token: "tok"})
-		return newAliveChild().proc(), nil
+		return os.Getpid(), nil
 	}
 
 	cfg := &config.Config{DataDir: dir}
@@ -209,12 +211,8 @@ func TestEnsureDoubleColdStartSingleSpawn(t *testing.T) {
 func TestEnsureCrashBeforeLockCleanError(t *testing.T) {
 	shortenEnsureTimeouts(t)
 	dir := t.TempDir()
-	spawn := func() (*childProc, error) {
-		c := newAliveChild()
-		c.exit() // spawn 即死,未写任何 lock
-		return c.proc(), nil
-	}
-	_, err := ensureServer(&config.Config{DataDir: dir}, spawn)
+	// spawn 即死(死 pid),未写任何 lock
+	_, err := ensureServer(&config.Config{DataDir: dir}, spawnDead(t))
 	if err == nil {
 		t.Fatal("被拉进程死应报错")
 	}
@@ -231,13 +229,11 @@ func TestEnsureCrashBeforeLockCleanError(t *testing.T) {
 func TestEnsureCrashAfterHalfWriteCleansResidue(t *testing.T) {
 	shortenEnsureTimeouts(t)
 	dir := t.TempDir()
-	spawn := func() (*childProc, error) {
+	spawn := func() (int, error) {
 		if err := os.WriteFile(lifecycle.LockPath(dir), []byte(`{"port":12`), 0o644); err != nil {
-			return nil, err
+			return 0, err
 		}
-		c := newAliveChild()
-		c.exit()
-		return c.proc(), nil
+		return findDeadPID(t), nil
 	}
 	_, err := ensureServer(&config.Config{DataDir: dir}, spawn)
 	if err == nil || !strings.Contains(err.Error(), "启动中退出") {
@@ -252,11 +248,9 @@ func TestEnsureCrashAfterHalfWriteCleansResidue(t *testing.T) {
 func TestEnsureReadyTimeoutAliveF9(t *testing.T) {
 	shortenEnsureTimeouts(t)
 	dir := t.TempDir()
-	child := newAliveChild()
-	defer child.exit()
-	spawn := func() (*childProc, error) { return child.proc(), nil }
+	// serve(pid=本进程)一直活但一直不就绪
 
-	_, err := ensureServer(&config.Config{DataDir: dir}, spawn)
+	_, err := ensureServer(&config.Config{DataDir: dir}, spawnAlive(t))
 	if err == nil {
 		t.Fatal("就绪超时应报错")
 	}
@@ -309,9 +303,9 @@ func TestEnsureVersionMismatchStopsOldStartsNew(t *testing.T) {
 	writeLock(t, dir, &lifecycle.Lock{Port: oldPort, PID: os.Getpid(), Version: "0.0.9-old", Token: "old-token"})
 
 	newPort := pingServer(t, Version)
-	spawn := func() (*childProc, error) {
+	spawn := func() (int, error) {
 		writeLock(t, dir, &lifecycle.Lock{Port: newPort, PID: os.Getpid(), Version: Version, Token: "new"})
-		return newAliveChild().proc(), nil
+		return os.Getpid(), nil
 	}
 
 	lk, err := ensureServer(&config.Config{DataDir: dir}, spawn)
@@ -429,9 +423,9 @@ func TestEnsureSpawnedNewerServeUsable(t *testing.T) {
 	newer := "9.9.9"
 	port := pingServer(t, newer)
 	dir := t.TempDir()
-	spawn := func() (*childProc, error) {
+	spawn := func() (int, error) {
 		writeLock(t, dir, &lifecycle.Lock{Port: port, PID: os.Getpid(), Version: newer, Token: "upgraded"})
-		return newAliveChild().proc(), nil
+		return os.Getpid(), nil
 	}
 
 	lk, err := ensureServer(&config.Config{DataDir: dir}, spawn)
@@ -469,9 +463,9 @@ func TestEnsureOlderSemverServeReplaced(t *testing.T) {
 	})
 
 	newPort := pingServer(t, Version)
-	spawn := func() (*childProc, error) {
+	spawn := func() (int, error) {
 		writeLock(t, dir, &lifecycle.Lock{Port: newPort, PID: os.Getpid(), Version: Version, Token: "new"})
-		return newAliveChild().proc(), nil
+		return os.Getpid(), nil
 	}
 
 	lk, err := ensureServer(&config.Config{DataDir: dir}, spawn)
@@ -490,9 +484,9 @@ func TestEnsureTakesOverResidue(t *testing.T) {
 	writeLock(t, dir, &lifecycle.Lock{Port: freePort(t), PID: findDeadPID(t), Version: "0.0.9", Token: "dead"})
 
 	port := pingServer(t, Version)
-	spawn := func() (*childProc, error) {
+	spawn := func() (int, error) {
 		writeLock(t, dir, &lifecycle.Lock{Port: port, PID: os.Getpid(), Version: Version, Token: "new"})
-		return newAliveChild().proc(), nil
+		return os.Getpid(), nil
 	}
 	lk, err := ensureServer(&config.Config{DataDir: dir}, spawn)
 	if err != nil {
@@ -508,12 +502,10 @@ func TestEnsureCrashedChildButLiveInstanceAppeared(t *testing.T) {
 	shortenEnsureTimeouts(t)
 	port := pingServer(t, Version)
 	dir := t.TempDir()
-	spawn := func() (*childProc, error) {
-		c := newAliveChild()
-		c.exit()
-		// 子进程死前,另一路径(手工 serve)已起好并写了锁
+	spawn := func() (int, error) {
+		// serve(死 pid)启动失败,但另一路径(手工 serve)已起好并写了锁
 		writeLock(t, dir, &lifecycle.Lock{Port: port, PID: os.Getpid(), Version: Version, Token: "manual"})
-		return c.proc(), nil
+		return findDeadPID(t), nil
 	}
 	lk, err := ensureServer(&config.Config{DataDir: dir}, spawn)
 	if err != nil {
