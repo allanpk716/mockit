@@ -41,7 +41,10 @@ type Server struct {
 	// waiters 登记详情 API 长轮询等待者(票 09):裁决成功路径在进程内
 	// 唤醒,不轮询数据库。
 	waiters *reviewWaiters
-	mux     *http.ServeMux
+	// addrs 支撑「换设备打开」:/api/addresses 实时枚举候选地址,
+	// /api/qr 只对这些地址出二维码。见 addresses.go。
+	addrs *addressSettings
+	mux   *http.ServeMux
 }
 
 // newServer 构造 HTTP 面(不含端口绑定/lock/信号,那些属 Serve)。
@@ -57,6 +60,7 @@ func newServer(dataDir string, st *store.Store, token string, lg *log.Logger) *S
 		lg:      lg,
 		stop:    make(chan struct{}),
 		waiters: newReviewWaiters(),
+		addrs:   newAddressSettings(),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleListPage)
@@ -65,6 +69,9 @@ func newServer(dataDir string, st *store.Store, token string, lg *log.Logger) *S
 	mux.HandleFunc("GET /s/{id}/{v}", s.handleVariantPage)
 	mux.HandleFunc("GET /assets/common.js", s.handleCommonJS)
 	mux.HandleFunc("GET /raw/{id}/{n}/{path...}", s.handleRaw)
+	mux.HandleFunc("GET /api/addresses", s.handleAddresses)
+	mux.HandleFunc("GET /api/qr", s.handleQR)
+	mux.HandleFunc("GET /assets/share.js", s.handleShareJS)
 	mux.HandleFunc("POST /api/submissions", s.handleSubmit)
 	mux.HandleFunc("GET /api/submissions", s.handleListAPI)
 	mux.HandleFunc("GET /api/submissions/{id}", s.handleDetailAPI)

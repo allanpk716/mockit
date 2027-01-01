@@ -119,6 +119,7 @@ h2{font-size:14px;font-weight:600;color:var(--dim);margin:22px 0 4px;letter-spac
     <span id="project" class="project"></span>
     <span id="status" class="badge"></span>
     <span class="time" id="time"></span>
+    <button type="button" id="share" class="mockit-share-entry">换设备打开</button>
     <button type="button" id="pin">钉住</button>
   </div>
   <details id="prev" hidden open>
@@ -143,12 +144,15 @@ h2{font-size:14px;font-weight:600;color:var(--dim);margin:22px 0 4px;letter-spac
 <div id="msg" hidden></div>
 <div id="toast" hidden></div>
 <script src="/assets/common.js"></script>
+<script src="/assets/share.js"></script>
 <script>
 (function(){
 'use strict';
 var $ = function(id){ return document.getElementById(id); };
 var m = location.pathname.match(/^\/s\/([0-9a-z]{6})\/?$/);
 var id = m ? m[1] : '';
+/* 换设备打开指向当前提交的审核页(共享脚本按 data-share-path 拼地址) */
+if (m) { $('share').setAttribute('data-share-path', '/s/' + id); }
 var sub = null;
 
 function fail(msg){

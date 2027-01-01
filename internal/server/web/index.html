@@ -92,7 +92,10 @@ details[open] summary::after{content:" ⌄"}
 </style>
 </head>
 <body data-page="list">
-<header class="top"><span class="brand">mockit</span><span class="sub">提交列表</span></header>
+<header class="top">
+  <span class="brand">mockit</span><span class="sub">提交列表</span>
+  <button type="button" class="mockit-share-entry" data-share-path="/">换设备打开</button>
+</header>
 <main id="app">
   <div class="toolbar">
     <label for="project-filter">项目</label>
@@ -113,6 +116,7 @@ details[open] summary::after{content:" ⌄"}
 </main>
 <div id="toast" hidden></div>
 <script src="/assets/common.js"></script>
+<script src="/assets/share.js"></script>
 <script>
 (function(){
 'use strict';

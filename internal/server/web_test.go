@@ -72,7 +72,7 @@ func TestWebPagesSkeleton(t *testing.T) {
 		// 空遮罩永久盖住 iframe 致候选页整页空白;各页须带 hidden 兜底
 		mustContain(t, p.body, p.name, `[hidden]{display:none!important}`)
 		// 验收:无任何外网资源引用(禁外部脚本/样式/绝对地址)。
-		// 唯一例外是同源相对路径 /assets/common.js(三页共用内嵌脚本)。
+		// 例外是同源相对路径 /assets/*.js(各页共用的内嵌脚本)。
 		for _, bad := range []string{"http://", "https://", "<link "} {
 			if strings.Contains(p.body, bad) {
 				t.Fatalf("%s 含被禁的资源引用形态 %q", p.name, bad)
@@ -87,6 +87,9 @@ func TestWebPagesSkeleton(t *testing.T) {
 	list := pages[0].body
 	mustContain(t, list, pages[0].name,
 		`data-page="list"`,
+		`class="mockit-share-entry"`,
+		`data-share-path="/"`,
+		`<script src="/assets/share.js"></script>`,
 		"/api/submissions",
 		"/api/pin",
 		`id="empty"`,
@@ -99,6 +102,9 @@ func TestWebPagesSkeleton(t *testing.T) {
 	detail := pages[1].body
 	mustContain(t, detail, pages[1].name,
 		`data-page="detail"`,
+		`id="share"`,
+		`class="mockit-share-entry"`,
+		`<script src="/assets/share.js"></script>`,
 		"'/api/submissions/' + id",
 		"/api/pin",
 		`id="variants"`,

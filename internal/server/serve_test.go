@@ -14,6 +14,7 @@ import (
 
 	"mockit/internal/config"
 	"mockit/internal/lifecycle"
+	"mockit/internal/netaddr"
 )
 
 // freeDriftBase 返回 p 与 p+1 当前都空闲的 p(验证后即释放,竞争窗口极小)。
@@ -94,10 +95,10 @@ func TestServePortDriftLockShutdown(t *testing.T) {
 	}
 	defer block.Close()
 
-	// 探测注入为零命中:本机真实网卡不进单测(票 09);零命中 → base_host 留空。
-	oldAddrs := interfaceAddrs
-	interfaceAddrs = func() ([]net.IP, error) { return nil, nil }
-	t.Cleanup(func() { interfaceAddrs = oldAddrs })
+	// 地址枚举注入:本机真实网卡不进单测;base_host 恒非空(旧 MCP 兼容)。
+	oldList := listAddresses
+	listAddresses = func(string, string) []netaddr.Address { return nil }
+	t.Cleanup(func() { listAddresses = oldList })
 
 	dataDir := t.TempDir()
 	cfg := &config.Config{
@@ -118,8 +119,8 @@ func TestServePortDriftLockShutdown(t *testing.T) {
 	if lk.Token == "" {
 		t.Fatal("lock.token 不应为空")
 	}
-	if lk.BaseHost != "" {
-		t.Fatalf("lock.base_host 应留空(零命中且未配置 external_url),得 %q", lk.BaseHost)
+	if lk.BaseHost != "127.0.0.1" {
+		t.Fatalf("lock.base_host 应回退 127.0.0.1(回环监听),得 %q", lk.BaseHost)
 	}
 	if lk.PID != os.Getpid() {
 		t.Fatalf("lock.pid=%d,应 %d", lk.PID, os.Getpid())
