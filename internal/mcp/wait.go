@@ -64,9 +64,11 @@ func Wait(ctx context.Context, cfg *config.Config, id string, timeout time.Durat
 		ensure: func() (*lifecycle.Lock, error) {
 			return ensureServer(cfg, defaultSpawnServe)
 		},
-		listAddresses:  netaddr.List,
-		httpc:          &http.Client{Timeout: 60 * time.Second},
-		detectProject:  detectProject,
+		listAddresses: netaddr.List,
+		httpc:         &http.Client{Timeout: 60 * time.Second},
+		// id 由提交结果直接给出,不会拿错;而后台命令的工作目录不一定是
+		// 项目目录,按 cwd 比对只会误报「不是当前项目」,故置空不比。
+		detectProject:  func() (string, string) { return "", "" },
 		currentExePath: upgrade.CurrentExePath,
 		waitSleep:      waitContextSleep,
 		notices:        newNoticeBoard(),
