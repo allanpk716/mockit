@@ -58,8 +58,16 @@ type server struct {
 	// 来源项目身份:按 MCP 进程 cwd 所在 git 工作区根计算,每进程一次。
 	// 测试可直接注入 detectProject;nil 时按空项目处理。
 	detectProject func() (key, name string)
-	projectValue  projectInfo
-	projectOnce   sync.Once
+
+	// currentExePath 给转告命令渲染当前二进制的绝对路径;测试注入,
+	// 缺省 upgrade.CurrentExePath。
+	currentExePath func() (string, error)
+
+	// waitSleep 是 CLI wait 重试间隔的注入点;缺省 context 感知 sleep。
+	waitSleep func(ctx context.Context, d time.Duration) error
+
+	projectValue projectInfo
+	projectOnce  sync.Once
 
 	// notices 每进程一次的附加提示(票 13/ADR 0001):工具结果末尾追加,
 	// 每类(kind)每进程至多附一次;#11 的新版提醒复用此机制。
@@ -112,11 +120,13 @@ func Run(cfg *config.Config) int {
 		ensure: func() (*lifecycle.Lock, error) {
 			return ensureServer(cfg, defaultSpawnServe)
 		},
-		listAddresses: netaddr.List,
-		httpc:         &http.Client{Timeout: 60 * time.Second},
-		detectProject: detectProject,
-		notices:       newNoticeBoard(),
-		updeps:        prodUpgradeDeps(cfg),
+		listAddresses:  netaddr.List,
+		httpc:          &http.Client{Timeout: 60 * time.Second},
+		detectProject:  detectProject,
+		currentExePath: upgrade.CurrentExePath,
+		waitSleep:      waitContextSleep,
+		notices:        newNoticeBoard(),
+		updeps:         prodUpgradeDeps(cfg),
 	}
 	s.logf("mockit mcp %s 就绪(dataDir=%q)", Version, cfg.DataDir)
 	// 电脑重启后 serve 不在,之前的审核链接会一直打不开:启动时后台查一把

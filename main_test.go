@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 票 #12 验收:二进制内嵌仓内技能正本,不另存副本(两者不会分叉);
@@ -83,6 +84,79 @@ func TestValidateServeAndMCPArgs(t *testing.T) {
 	}
 	if err := validateMCPArgs([]string{"--foo"}); err == nil {
 		t.Fatal("mcp 未知参数应报错")
+	}
+}
+
+func TestParseWaitArgs(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantID  string
+		wantSec int
+		wantErr bool
+	}{
+		{name: "默认超时", args: []string{"ab12cd"}, wantID: "ab12cd", wantSec: 1500},
+		{name: "显式超时", args: []string{"ab12cd", "--timeout", "20"}, wantID: "ab12cd", wantSec: 20},
+		{name: "等号超时", args: []string{"--timeout=20", "ab12cd"}, wantID: "ab12cd", wantSec: 20},
+		{name: "缺 id", args: nil, wantErr: true},
+		{name: "两个 id", args: []string{"ab12cd", "ef34gh"}, wantErr: true},
+		{name: "未知参数", args: []string{"ab12cd", "--foo"}, wantErr: true},
+		{name: "缺超时值", args: []string{"ab12cd", "--timeout"}, wantErr: true},
+		{name: "非整数超时", args: []string{"ab12cd", "--timeout", "x"}, wantErr: true},
+		{name: "超时过小", args: []string{"ab12cd", "--timeout", "0"}, wantErr: true},
+		{name: "超时过大", args: []string{"ab12cd", "--timeout", "86401"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			id, timeout, err := parseWaitArgs(tt.args)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseWaitArgs(%v) error = %v,wantErr %v", tt.args, err, tt.wantErr)
+			}
+			if tt.wantErr {
+				if err := validateWaitArgs(tt.args); err == nil {
+					t.Fatalf("validateWaitArgs(%v) 应报错", tt.args)
+				}
+				return
+			}
+			if id != tt.wantID || timeout != time.Duration(tt.wantSec)*time.Second {
+				t.Fatalf("parseWaitArgs(%v) = (%q,%v),want (%q,%ds)", tt.args, id, timeout, tt.wantID, tt.wantSec)
+			}
+		})
+	}
+}
+
+func TestWaitHelpAndUsage(t *testing.T) {
+	for _, args := range [][]string{{"wait", "--help"}, {"help", "wait"}, {"wait", "-h"}} {
+		if code := run(args); code != 0 {
+			t.Fatalf("run(%v) code = %d, want 0", args, code)
+		}
+	}
+	var b bytes.Buffer
+	printSubcommandHelp(&b, "wait")
+	for _, want := range []string{
+		"用法: mockit wait <id> [--timeout 秒]",
+		"--timeout 默认 1500 秒,范围 1~86400",
+		"退出码 130",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Fatalf("wait 子命令帮助缺 %q: %q", want, b.String())
+		}
+	}
+	if !strings.Contains(usageText(), "mockit wait <id> [--timeout 秒]") || !strings.Contains(usageText(), "由 agent 自动运行") {
+		t.Fatalf("总帮助应把 wait 放在 agent 自动运行组:\n%s", usageText())
+	}
+}
+
+func TestRunWaitArgumentErrorUsesCode2(t *testing.T) {
+	if code := run([]string{"wait", "--foo"}); code != 2 {
+		t.Fatalf("wait 参数错误 code = %d,want 2", code)
+	}
+}
+
+func TestSkillFrontmatterAllowsWait(t *testing.T) {
+	want := "allowed-tools: Bash(mockit wait *), Bash(*/mockit wait *), mcp__mockit__mockit_submit, mcp__mockit__mockit_get_review, mcp__mockit__mockit_list"
+	if !bytes.Contains(skillMD, []byte(want)) {
+		t.Fatalf("技能 frontmatter 缺 allowed-tools 行,want %q", want)
 	}
 }
 
