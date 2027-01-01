@@ -88,7 +88,7 @@ func TestSubmitInlineHTMLPostsB64(t *testing.T) {
 		"审核链接(任选一个能打开的):",
 		"  本机: " + local, "    在运行 mockit 的这台电脑上打开",
 		"  局域网: " + detail, "    手机或其他电脑,连同一个 Wi-Fi / 路由器",
-		"请把以上审核链接全部原样给用户(每个地址单独一行,写明用途),由用户挑能打开的。",
+		linkInstruction,
 		"候选:", "  [1] 方案A",
 	} {
 		if !strings.Contains(text, want) {
@@ -255,7 +255,7 @@ func TestGetReviewAndListAgainstFakeServe(t *testing.T) {
 		"审核链接(任选一个能打开的):",
 		fmt.Sprintf("  本机: http://127.0.0.1:%d/s/ab12cd", port),
 		fmt.Sprintf("  局域网: http://phone.test:%d/s/ab12cd", port),
-		"请把以上审核链接全部原样给用户(每个地址单独一行,写明用途),由用户挑能打开的。",
+		linkInstruction,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("get_review 待审文本缺 %q:\n%s", want, text)
