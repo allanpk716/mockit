@@ -9,7 +9,7 @@
 :root{
   --bg:#0e1116; --surface:#171b22; --surface2:#1f242e; --border:#2a303c;
   --text:#e8eaee; --dim:#9aa3b2; --accent:#4f8cff; --chip:#2a3342;
-  --ok:#3fbf72; --bad:#e2564e; --pin:#f5c451;
+  --ok:#3fbf72; --bad:#e2564e; --pin:#f5c451; --warn:#f5a623;
 }
 *{box-sizing:border-box}
 /* hidden 兜底:作者样式(如 #x{display:flex})优先级高于 UA 的 [hidden]{display:none},会让 hidden 失效 */
@@ -61,6 +61,7 @@ h2{
 .b-approve{background:rgba(63,191,114,.14);color:var(--ok);border-color:rgba(63,191,114,.4)}
 .b-reject{background:rgba(226,86,78,.14);color:var(--bad);border-color:rgba(226,86,78,.4)}
 .b-choose{background:rgba(79,140,255,.14);color:var(--accent);border-color:rgba(79,140,255,.4)}
+.b-changes{background:rgba(245,166,35,.14);color:var(--warn);border-color:rgba(245,166,35,.4)}
 .badge:not([class*=" b-"]){background:var(--chip);color:var(--dim)}
 .row{
   display:flex;align-items:center;gap:8px;
@@ -111,6 +112,7 @@ details[open] summary::after{content:" ⌄"}
   </div>
 </main>
 <div id="toast" hidden></div>
+<script src="/assets/common.js"></script>
 <script>
 (function(){
 'use strict';
@@ -120,29 +122,6 @@ var busy = false;
 var allItems = [];
 var selectedProject = 'all';
 
-function esc(s){
-  return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
-    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
-  });
-}
-function fmtTime(sec){
-  if(!sec) return '';
-  var d = new Date(sec * 1000);
-  function p(n){ return (n < 10 ? '0' : '') + n; }
-  return p(d.getMonth()+1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
-}
-function decisionText(s){
-  if(s.decision === 'approve') return '通过';
-  if(s.decision === 'reject') return '打回';
-  if(s.decision === 'choose'){
-    var label = '', vs = s.variants || [];
-    for(var i = 0; i < vs.length; i++){
-      if(vs[i].seq === s.chosen_variant){ label = vs[i].label; break; }
-    }
-    return '选中 ' + s.chosen_variant + '·' + label;
-  }
-  return '已审';
-}
 function projectText(s){ return s.project_name || '未知项目'; }
 function projectKey(s){ return s.project_key || ''; }
 function projectOptions(){
@@ -187,7 +166,7 @@ function cardHTML(s){
 function rowHTML(s){
   return '<a class="row" href="/s/' + esc(s.id) + '">'
     + '<span class="row-title">' + esc(s.title || '(无标题)') + '</span>'
-    + '<span class="badge b-' + esc(s.decision) + '">' + esc(decisionText(s)) + '</span>'
+    + '<span class="badge ' + (s.needs_changes ? 'b-changes' : 'b-' + esc(s.decision)) + '">' + esc(decisionText(s)) + '</span>'
     + '<span class="chip">' + esc(projectText(s)) + '</span>'
     + '<span class="time">' + fmtTime(s.reviewed_at || s.created_at) + '</span>'
     + '</a>';

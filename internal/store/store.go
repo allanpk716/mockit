@@ -46,15 +46,24 @@ type Store struct {
 	db *sql.DB
 }
 
-// migrateSubmissionProjects 为 0.4.0 前的旧库补来源项目列(CREATE TABLE
-// IF NOT EXISTS 不会给已存在表加列),幂等可重复执行。
-func migrateSubmissionProjects(db *sql.DB) error {
+// submissionColumns submissions 表在 schema 之外需要补齐的列与默认值。
+// CREATE TABLE IF NOT EXISTS 不会给已存在的表加列,旧库升级全靠这里。
+var submissionColumns = []struct{ name, ddl string }{
+	{"project_key", "ALTER TABLE submissions ADD COLUMN project_key TEXT NOT NULL DEFAULT ''"},
+	{"project_name", "ALTER TABLE submissions ADD COLUMN project_name TEXT NOT NULL DEFAULT ''"},
+	{"needs_changes", "ALTER TABLE submissions ADD COLUMN needs_changes INTEGER NOT NULL DEFAULT 0"},
+	{"previous_id", "ALTER TABLE submissions ADD COLUMN previous_id TEXT NOT NULL DEFAULT ''"},
+}
+
+// migrateSubmissionColumns 缺哪列补哪列,覆盖 0.4.0 前(缺来源项目列)与
+// 0.4.0(缺 needs_changes/previous_id)两种旧库;幂等可重复执行。
+func migrateSubmissionColumns(db *sql.DB) error {
 	rows, err := db.Query(`PRAGMA table_info(submissions)`)
 	if err != nil {
 		return fmt.Errorf("store: 检查 submissions 列: %w", err)
 	}
 	defer rows.Close()
-	hasKey, hasName := false, false
+	existing := map[string]bool{}
 	for rows.Next() {
 		var cid int
 		var name, typ string
@@ -63,24 +72,17 @@ func migrateSubmissionProjects(db *sql.DB) error {
 		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
 			return fmt.Errorf("store: 读 submissions 列: %w", err)
 		}
-		switch name {
-		case "project_key":
-			hasKey = true
-		case "project_name":
-			hasName = true
-		}
+		existing[name] = true
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("store: 迭代 submissions 列: %w", err)
 	}
-	if !hasKey {
-		if _, err := db.Exec(`ALTER TABLE submissions ADD COLUMN project_key TEXT NOT NULL DEFAULT ''`); err != nil {
-			return fmt.Errorf("store: 加 project_key 列: %w", err)
+	for _, col := range submissionColumns {
+		if existing[col.name] {
+			continue
 		}
-	}
-	if !hasName {
-		if _, err := db.Exec(`ALTER TABLE submissions ADD COLUMN project_name TEXT NOT NULL DEFAULT ''`); err != nil {
-			return fmt.Errorf("store: 加 project_name 列: %w", err)
+		if _, err := db.Exec(col.ddl); err != nil {
+			return fmt.Errorf("store: 加 %s 列: %w", col.name, err)
 		}
 	}
 	return nil
@@ -94,9 +96,11 @@ CREATE TABLE IF NOT EXISTS submissions (
 	note           TEXT NOT NULL DEFAULT '',
 	project_key    TEXT NOT NULL DEFAULT '',
 	project_name   TEXT NOT NULL DEFAULT '',
+	previous_id    TEXT NOT NULL DEFAULT '',
 	status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','reviewed')),
 	decision       TEXT CHECK (decision IS NULL OR decision IN ('approve','reject','choose')),
 	chosen_variant INTEGER,
+	needs_changes  INTEGER NOT NULL DEFAULT 0,
 	comment        TEXT NOT NULL DEFAULT '',
 	created_at     INTEGER NOT NULL,
 	reviewed_at    INTEGER,
@@ -115,6 +119,12 @@ CREATE TABLE IF NOT EXISTS variants (
 CREATE INDEX IF NOT EXISTS idx_variants_submission ON variants(submission_id, seq);
 `
 
+// schemaIndexes 依赖迁移补齐的列(previous_id),必须在 migrateSubmissionColumns
+// 之后执行——放进 schema 常量会让旧库在加列前就建索引而失败。
+const schemaIndexes = `
+CREATE INDEX IF NOT EXISTS idx_submissions_previous ON submissions(previous_id, created_at DESC);
+`
+
 // Open 打开(必要时创建)数据目录下的 SQLite 库 <dataDir>/mockit.db,
 // 并执行幂等建表迁移。文件不存在时自动创建,目录不存在时自动建立。
 func Open(dataDir string) (*Store, error) {
@@ -131,9 +141,13 @@ func Open(dataDir string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: 建表迁移: %w", err)
 	}
-	if err := migrateSubmissionProjects(db); err != nil {
+	if err := migrateSubmissionColumns(db); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if _, err := db.Exec(schemaIndexes); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("store: 建索引迁移: %w", err)
 	}
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
@@ -147,13 +161,14 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // CreateSubmission 新建一条待审提交,id 由调用方生成(6 位 base36);
 // note 一并入库(留档语义:随记录留档至决策保留期满,不被页面文件
-// 清理连带删除),created_at=当前时间。
-func (s *Store) CreateSubmission(id, title, note, projectKey, projectName string) error {
+// 清理连带删除),created_at=当前时间。previousID 为上一轮提交 id
+// (空=首轮);存在性由调用方(server)校验,来源项目不同不在此拦。
+func (s *Store) CreateSubmission(id, title, note, projectKey, projectName, previousID string) error {
 	_, err := s.db.Exec(
 		`INSERT INTO submissions
-			(id, title, note, project_key, project_name, status, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, title, note, projectKey, projectName, StatusPending, time.Now().Unix(),
+			(id, title, note, project_key, project_name, previous_id, status, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, title, note, projectKey, projectName, previousID, StatusPending, time.Now().Unix(),
 	)
 	if err != nil {
 		return fmt.Errorf("store: 创建提交 %s: %w", id, err)
@@ -234,8 +249,10 @@ func (s *Store) List(status, projectKey string, limit int) ([]*Submission, error
 }
 
 // SaveReview 写裁决。仅 pending 可裁;decision=choose 时 chosen 必须是已存在候选的 seq;
-// 成功则转 reviewed 并写 reviewed_at;已审再裁返回 ErrAlreadyReviewed(终态,不落任何痕迹)。
-func (s *Store) SaveReview(id, decision string, chosen int, comment string) error {
+// needsChanges 为"选它,要改"附加位(语义见 Submission.NeedsChanges,存在性
+// 与组合合法性由调用方校验);成功则转 reviewed 并写 reviewed_at;已审再裁返回
+// ErrAlreadyReviewed(终态,不落任何痕迹)。
+func (s *Store) SaveReview(id, decision string, chosen int, comment string, needsChanges bool) error {
 	switch decision {
 	case DecisionApprove, DecisionReject, DecisionChoose:
 	default:
@@ -257,9 +274,9 @@ func (s *Store) SaveReview(id, decision string, chosen int, comment string) erro
 	// WHERE status='pending' 保证终态原子性:并发/重复裁决都不会覆盖
 	res, err := s.db.Exec(
 		`UPDATE submissions
-		 SET status = ?, decision = ?, chosen_variant = ?, comment = ?, reviewed_at = ?
+		 SET status = ?, decision = ?, chosen_variant = ?, needs_changes = ?, comment = ?, reviewed_at = ?
 		 WHERE id = ? AND status = ?`,
-		StatusReviewed, decision, chosenVal, comment, time.Now().Unix(), id, StatusPending,
+		StatusReviewed, decision, chosenVal, boolToInt(needsChanges), comment, time.Now().Unix(), id, StatusPending,
 	)
 	if err != nil {
 		return fmt.Errorf("store: 写裁决 %s: %w", id, err)
@@ -295,16 +312,20 @@ func (s *Store) MarkFilesDeleted(id string) error {
 
 // DueFileCleanup 返回到期应清页面文件的提交(F3:锚点=提交时间):
 //   - 未钉住的待审且 created_at 超期 → Whole=true(整条删:目录+记录)
-//   - 未钉住的已审且 created_at 超期且文件未清过 → Whole=false(仅文件,记录留档至决策保留期满)
+//   - 未钉住的已审且 created_at 超期且文件未清过 → Whole=false(仅文件,记录留档至决策保留期满);
+//     approve/choose 的 KeepSeq=须保留的候选序号(它是后续实现的依据,留到
+//     记录到期),reject 为 0(全部删)
 //
 // 钉住的提交一律豁免。
 func (s *Store) DueFileCleanup(now int64, pageDays int) ([]DueCleanup, error) {
 	cutoff := now - int64(pageDays)*86400
 	rows, err := s.db.Query(`
-		SELECT id, 1 FROM submissions
+		SELECT id, 1, 0 FROM submissions
 		 WHERE pinned = 0 AND status = 'pending' AND created_at < ?
 		UNION ALL
-		SELECT id, 0 FROM submissions
+		SELECT id, 0,
+		       CASE WHEN decision IN ('approve','choose') THEN COALESCE(chosen_variant, 1) ELSE 0 END
+		FROM submissions
 		 WHERE pinned = 0 AND status = 'reviewed' AND files_deleted = 0 AND created_at < ?`,
 		cutoff, cutoff,
 	)
@@ -315,13 +336,32 @@ func (s *Store) DueFileCleanup(now int64, pageDays int) ([]DueCleanup, error) {
 	var due []DueCleanup
 	for rows.Next() {
 		var id string
-		var whole int
-		if err := rows.Scan(&id, &whole); err != nil {
+		var whole, keep int
+		if err := rows.Scan(&id, &whole, &keep); err != nil {
 			return nil, fmt.Errorf("store: 扫文件清理: %w", err)
 		}
-		due = append(due, DueCleanup{ID: id, Whole: whole == 1})
+		due = append(due, DueCleanup{ID: id, Whole: whole == 1, KeepSeq: keep})
 	}
 	return due, rows.Err()
+}
+
+// LatestNext 返回指向 id 的最新后续提交(previous_id=id)的 id;没有后续
+// 返回空串。多轮重交可能分叉,详情页只指最新一条,旧分支仍可沿各自的
+// previous_id 往回看。
+func (s *Store) LatestNext(id string) (string, error) {
+	var next string
+	err := s.db.QueryRow(
+		// rowid 兜底同秒创建的先后(提交间隔常在毫秒级,created_at 秒级分不出)
+		`SELECT id FROM submissions WHERE previous_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+		id,
+	).Scan(&next)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: 查后续提交 %s: %w", id, err)
+	}
+	return next, nil
 }
 
 // DueRecordCleanup 返回到期应删决策记录的已审提交 id(F3:锚点=审核完成时间)。
@@ -375,7 +415,7 @@ func (s *Store) DeleteRecord(id string) error {
 // submissionJoinSQL 提交左联候选的公共查询体(v.* 为 NULL 表示无候选)。
 const submissionJoinSQL = `
 SELECT s.id, s.title, s.note, s.project_key, s.project_name,
-       s.status, s.decision, s.chosen_variant, s.comment,
+       s.previous_id, s.status, s.decision, s.chosen_variant, s.needs_changes, s.comment,
        s.created_at, s.reviewed_at, s.pinned, s.files_deleted,
        v.id, v.submission_id, v.seq, v.label, v.kind, v.entry
 FROM submissions s
@@ -393,6 +433,7 @@ func collectSubmissions(rows *sql.Rows) ([]*Submission, error) {
 			sub        Submission
 			decision   sql.NullString
 			chosen     sql.NullInt64
+			needsChg   int
 			reviewedAt sql.NullInt64
 			pinned     int
 			filesDel   int
@@ -404,8 +445,8 @@ func collectSubmissions(rows *sql.Rows) ([]*Submission, error) {
 			vEntry     sql.NullString
 		)
 		if err := rows.Scan(
-			&sub.ID, &sub.Title, &sub.Note, &sub.ProjectKey, &sub.ProjectName, &sub.Status,
-			&decision, &chosen, &sub.Comment,
+			&sub.ID, &sub.Title, &sub.Note, &sub.ProjectKey, &sub.ProjectName, &sub.PreviousID,
+			&sub.Status, &decision, &chosen, &needsChg, &sub.Comment,
 			&sub.CreatedAt, &reviewedAt, &pinned, &filesDel,
 			&vID, &vSubID, &vSeq, &vLabel, &vKind, &vEntry,
 		); err != nil {
@@ -413,6 +454,7 @@ func collectSubmissions(rows *sql.Rows) ([]*Submission, error) {
 		}
 		sub.Decision = decision.String
 		sub.ChosenVariant = int(chosen.Int64)
+		sub.NeedsChanges = needsChg == 1
 		sub.ReviewedAt = reviewedAt.Int64
 		sub.Pinned = pinned == 1
 		sub.FilesDeleted = filesDel == 1

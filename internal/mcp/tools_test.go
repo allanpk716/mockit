@@ -663,3 +663,151 @@ func TestNewerServeHintAppendedOnce(t *testing.T) {
 		t.Fatalf("提示每进程只应附一次,第二个结果不得再附:\n%s", second)
 	}
 }
+
+// ---- A/C:previous_id 透传与「下一步」输出 ----
+
+// TestSubmitPreviousIDPassThrough submit 的 previous_id 原样进 payload
+// (首轮不传则不带空串污染)。
+func TestSubmitPreviousIDPassThrough(t *testing.T) {
+	var gotBody map[string]any
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"ab12cd","status":"pending","variants":[{"seq":1,"label":"A","kind":"html"}]}`)
+	}))
+	defer backend.Close()
+
+	s, _, _ := newTestSrv(t, backend.URL)
+	text, isErr := s.callTool(context.Background(), "mockit_submit", mustJSON(t, map[string]any{
+		"title":       "第二轮",
+		"previous_id": "prv001",
+		"variants":    []map[string]any{{"label": "A", "html": "<p>x</p>"}},
+	}))
+	if isErr {
+		t.Fatalf("提交不应失败: %s", text)
+	}
+	if gotBody["previous_id"] != "prv001" {
+		t.Fatalf("payload previous_id = %v,想 prv001", gotBody["previous_id"])
+	}
+
+	// 不带 previous_id:payload 里也带空串(serve 侧按空=首轮处理)
+	_, isErr = s.callTool(context.Background(), "mockit_submit", mustJSON(t, map[string]any{
+		"title":    "首轮",
+		"variants": []map[string]any{{"label": "A", "html": "<p>x</p>"}},
+	}))
+	if isErr {
+		t.Fatal("首轮提交不应失败")
+	}
+	if v, ok := gotBody["previous_id"].(string); !ok || v != "" {
+		t.Fatalf("首轮 payload previous_id 应为空串,得 %v", gotBody["previous_id"])
+	}
+}
+
+// TestGetReviewNextSteps 每种已审裁决后跟一行「下一步」,让 agent 不可能
+// 误解动作;待审不加。
+func TestGetReviewNextSteps(t *testing.T) {
+	serve := func(body string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		}))
+	}
+
+	type tc struct {
+		name string
+		body string
+		want []string
+		bad  []string
+	}
+	tcs := []tc{
+		{
+			name: "approve 无批注",
+			body: `{"id":"ap0001","title":"t","status":"reviewed","decision":"approve","chosen_variant":null,"comment":"","variants":[{"seq":1,"label":"A","kind":"html"}]}`,
+			want: []string{"下一步: 按候选 1 实现"},
+			bad:  []string{"改完", "重新提交"},
+		},
+		{
+			name: "choose 带批注",
+			body: `{"id":"ch0002","title":"t","status":"reviewed","decision":"choose","chosen_variant":2,"comment":"顺手加个图标","variants":[{"seq":1,"label":"A","kind":"html"},{"seq":2,"label":"B","kind":"html"}]}`,
+			want: []string{"下一步: 按候选 2 实现;批注里的补充一并处理"},
+		},
+		{
+			name: "needs_changes",
+			body: `{"id":"nc0003","title":"t","status":"reviewed","decision":"choose","chosen_variant":2,"needs_changes":true,"comment":"手机端按钮太挤","variants":[{"seq":1,"label":"A","kind":"html"},{"seq":2,"label":"B","kind":"html"}]}`,
+			want: []string{
+				"裁决: 改后再审(方向定为候选 2·B)",
+				"下一步: 以候选 2 为基础按批注修改,改完用 mockit_submit 重新提交(previous_id 填 nc0003),先不要开始正式实现",
+			},
+			bad: []string{"按候选 2 实现"},
+		},
+		{
+			name: "approve + needs_changes",
+			body: `{"id":"nc0004","title":"t","status":"reviewed","decision":"approve","needs_changes":true,"comment":"改文案","variants":[{"seq":1,"label":"唯一","kind":"html"}]}`,
+			want: []string{
+				"裁决: 改后再审(方向定为候选 1·唯一)",
+				"下一步: 以候选 1 为基础按批注修改,改完用 mockit_submit 重新提交(previous_id 填 nc0004),先不要开始正式实现",
+			},
+		},
+		{
+			name: "reject",
+			body: `{"id":"rj0005","title":"t","status":"reviewed","decision":"reject","comment":"方向不对","variants":[{"seq":1,"label":"A","kind":"html"}]}`,
+			want: []string{"下一步: 按批注重做候选,重新提交(previous_id 填 rj0005)"},
+			bad:  []string{"按候选 1 实现"},
+		},
+		{
+			name: "待审不加",
+			body: `{"id":"pd0006","title":"t","status":"pending","decision":"","chosen_variant":null,"comment":"","variants":[{"seq":1,"label":"A","kind":"html"}]}`,
+			want: []string{"pending(待审)"},
+			bad:  []string{"下一步"},
+		},
+	}
+
+	for _, c := range tcs {
+		t.Run(c.name, func(t *testing.T) {
+			backend := serve(c.body)
+			defer backend.Close()
+			s, _, _ := newTestSrv(t, backend.URL)
+			text, isErr := s.callTool(context.Background(), "mockit_get_review", mustJSON(t, map[string]any{"id": "whatever"}))
+			if isErr {
+				t.Fatalf("get_review 不应失败: %s", text)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(text, want) {
+					t.Fatalf("文本缺 %q:\n%s", want, text)
+				}
+			}
+			for _, bad := range c.bad {
+				if strings.Contains(text, bad) {
+					t.Fatalf("文本不应含 %q:\n%s", bad, text)
+				}
+			}
+		})
+	}
+}
+
+// TestSubmitSchemaHasPreviousID 工具 schema 暴露 previous_id,agent 才能发现参数。
+func TestSubmitSchemaHasPreviousID(t *testing.T) {
+	var defs toolsListResult
+	b, err := json.Marshal(toolsListResult{Tools: toolDefs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &defs); err != nil {
+		t.Fatal(err)
+	}
+	var submit *toolDef
+	for i, d := range defs.Tools {
+		if d.Name == "mockit_submit" {
+			submit = &defs.Tools[i]
+			break
+		}
+	}
+	if submit == nil {
+		t.Fatal("工具清单缺 mockit_submit")
+	}
+	props, _ := submit.InputSchema["properties"].(map[string]any)
+	if _, ok := props["previous_id"]; !ok {
+		t.Fatalf("mockit_submit schema 缺 previous_id: %v", props)
+	}
+}
