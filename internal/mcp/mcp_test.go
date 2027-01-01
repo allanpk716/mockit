@@ -4,6 +4,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -46,7 +47,9 @@ func newTestSrv(t *testing.T, backendURL string) (*server, *bytes.Buffer, *bytes
 		detectProject: func() (string, string) {
 			return "c:/work/proj-a", "proj-a"
 		},
-		notices: newNoticeBoard(),
+		currentExePath: func() (string, error) { return "/opt/mockit/mockit", nil },
+		waitSleep:      func(context.Context, time.Duration) error { return nil },
+		notices:        newNoticeBoard(),
 	}
 	if backendURL != "" {
 		_, portStr, err := net.SplitHostPort(strings.TrimPrefix(backendURL, "http://"))

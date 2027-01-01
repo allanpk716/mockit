@@ -13,10 +13,16 @@ package main
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
 
 	"mockit/internal/config"
 	"mockit/internal/doctor"
@@ -95,6 +101,13 @@ func run(args []string) int {
 			return 1
 		}
 		return mcp.Run(cfg)
+	case "wait":
+		if err := validateWaitArgs(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "wait:", err)
+			return 2
+		}
+		removeOldBinary()
+		return runWait(args[1:])
 	case "version":
 		fmt.Println(Version)
 	case "install-skill":
@@ -135,7 +148,7 @@ func isVersionCommand(arg string) bool {
 
 func knownCommand(arg string) bool {
 	switch arg {
-	case "serve", "mcp", "version", "install-skill", "upgrade", "setup", "doctor":
+	case "serve", "mcp", "wait", "version", "install-skill", "upgrade", "setup", "doctor":
 		return true
 	}
 	return false
@@ -168,6 +181,73 @@ func validateMCPArgs(args []string) error {
 	return nil
 }
 
+// validateWaitArgs 只做形状校验,--help 已在 run 前拦截。
+func validateWaitArgs(args []string) error {
+	_, _, err := parseWaitArgs(args)
+	return err
+}
+
+func parseWaitArgs(args []string) (string, time.Duration, error) {
+	id := ""
+	timeout := mcp.WaitDefaultTimeoutSeconds
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--timeout":
+			i++
+			if i >= len(args) {
+				return "", 0, fmt.Errorf("--timeout 需要秒数(1~%d)", mcp.WaitMaxTimeoutSeconds)
+			}
+			n, err := strconv.Atoi(args[i])
+			if err != nil {
+				return "", 0, fmt.Errorf("--timeout 无效:须为 1~%d 的整数秒,得 %q", mcp.WaitMaxTimeoutSeconds, args[i])
+			}
+			if n < mcp.WaitMinTimeoutSeconds || n > mcp.WaitMaxTimeoutSeconds {
+				return "", 0, fmt.Errorf("--timeout 无效:须为 %d~%d 的整数秒,得 %d", mcp.WaitMinTimeoutSeconds, mcp.WaitMaxTimeoutSeconds, n)
+			}
+			timeout = n
+		case strings.HasPrefix(arg, "--timeout="):
+			value := strings.TrimPrefix(arg, "--timeout=")
+			n, err := strconv.Atoi(value)
+			if err != nil {
+				return "", 0, fmt.Errorf("--timeout 无效:须为 1~%d 的整数秒,得 %q", mcp.WaitMaxTimeoutSeconds, value)
+			}
+			if n < mcp.WaitMinTimeoutSeconds || n > mcp.WaitMaxTimeoutSeconds {
+				return "", 0, fmt.Errorf("--timeout 无效:须为 %d~%d 的整数秒,得 %d", mcp.WaitMinTimeoutSeconds, mcp.WaitMaxTimeoutSeconds, n)
+			}
+			timeout = n
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return "", 0, fmt.Errorf("未知参数 %s(可用:--timeout)", arg)
+			}
+			if id != "" {
+				return "", 0, fmt.Errorf("只能给一个提交 id,得 %q 与 %q", id, arg)
+			}
+			id = arg
+		}
+	}
+	if id == "" {
+		return "", 0, errors.New("缺少提交 id")
+	}
+	return id, time.Duration(timeout) * time.Second, nil
+}
+
+func runWait(args []string) int {
+	id, timeout, err := parseWaitArgs(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "wait:", err)
+		return 2
+	}
+	cfg, err := config.Load(nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "config:", err)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return mcp.Wait(ctx, cfg, id, timeout, os.Stdout, os.Stderr)
+}
+
 func printHelp(w io.Writer) {
 	fmt.Fprint(w, usageText())
 }
@@ -176,6 +256,7 @@ func printSubcommandHelp(w io.Writer, command string) {
 	text := map[string]string{
 		"serve":         "用法: mockit serve [--detach]\n常驻 HTTP 服务;一般由 MCP 自动拉起,不用手动运行。--detach 在后台启动后立即返回。\n",
 		"mcp":           "用法: mockit mcp\nstdio MCP 服务;由 agent 自动启动,不要在终端手动运行。\n",
+		"wait":          "用法: mockit wait <id> [--timeout 秒]\n后台等待一条提交的裁决,已审后打印与 mockit_get_review 相同的结果。--timeout 默认 1500 秒,范围 1~86400;Ctrl+C/SIGTERM 退出码 130。\n",
 		"version":       "用法: mockit version\n打印当前版本。\n",
 		"install-skill": "用法: mockit install-skill\n写入用户级技能。已存在的 Codex 技能会一并更新;一般用 setup/upgrade 即可。\n",
 		"upgrade":       "用法: mockit upgrade [--version vX.Y.Z] [--check]\n升级二进制与技能;--check 只查最新版本。\n",
@@ -203,6 +284,7 @@ func usageText() string {
 由 agent 自动运行,一般不用管:
   mockit serve      常驻 HTTP 服务
   mockit mcp        stdio MCP 服务
+  mockit wait <id> [--timeout 秒]  后台等待一条提交的裁决
   mockit install-skill  写入技能
 
 示例:

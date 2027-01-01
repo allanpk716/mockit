@@ -75,7 +75,7 @@ func toolDefs() []toolDef {
 	return []toolDef{
 		{
 			Name:        "mockit_submit",
-			Description: "提交 1~6 个候选 mock(单 HTML 或 zip)供用户对比拍板;返回提交 id 与全部审核链接(本机/局域网/虚拟局域网,任选一个能打开的)。用户看不到工具返回内容:拿到后必须先发消息把全部审核链接原样给用户(每个地址单独一行、写明用途),由用户挑能打开的打开拍板。",
+			Description: "提交 1~6 个候选 mock(单 HTML 或 zip)供用户对比拍板;返回提交 id 与全部审核链接(本机/局域网/虚拟局域网,任选一个能打开的)。用户看不到工具返回内容:拿到后先按结果末尾的顺序做——能后台运行就先启动 mockit wait,再把全部审核链接写进本轮最后一条消息并结束本轮;没有后台等待时,请用户选好后回一句话再取回结果。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -106,7 +106,7 @@ func toolDefs() []toolDef {
 		},
 		{
 			Name:        "mockit_get_review",
-			Description: "调用前先确认已经发消息把审核链接给了用户(用户看不到工具返回内容)。按提交 id 取回审核结果:状态/裁决/选中候选/批注。可选 wait(整数秒,0~600):已审或未传 wait 时立即返回;待审时挂起等待,用户一裁决即返回裁决与批注;等到超时返回的仍是待审状态,属正常结果,可再调一次继续等待。待审时结果附全部审核链接(本机/局域网/虚拟局域网),提醒用户时须把全部地址原样给出(每个地址单独一行、写明用途)。",
+			Description: "取回裁决;wait 仅用于用户已经看到审核链接、且无法后台运行 mockit wait 的情形。按提交 id 返回状态/裁决/选中候选/批注。可选 wait(整数秒,0~600):已审或未传 wait 时立即返回;待审时挂起等待,用户一裁决即返回裁决与批注;等到超时返回的仍是待审状态,属正常结果,可再调一次继续等待。待审时结果附全部审核链接,须把全部地址写进本轮最后一条消息(每个地址单独一行、写明用途)。",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -214,12 +214,10 @@ func (s *server) reviewLinks(b *strings.Builder, lk *lifecycle.Lock, path string
 	}
 }
 
-// linkInstruction 是链接清单后的统一转告要求:全部地址都要给用户,
-// 由用户挑能打开的(弱 agent 容易只贴第一条)。
-//
-// 特别点明"用户看不到本结果":实测 agent 会拿到链接后直接挂起等待,
-// 一个字都没发给用户,双方互相干等。
-const linkInstruction = "用户看不到本工具的返回内容。现在先发一条消息,把以上审核链接全部原样给用户(每个地址单独一行,写明用途,由用户挑能打开的),发完再调 mockit_get_review 等待;不发就等,用户不知道要去审。"
+// getReviewLinkInstruction 是待审 get_review 的简短转告要求:链接必须
+// 出现在本轮最后一条消息;只有无法后台运行 mockit wait 时才继续用
+// get_review 的 wait 参数。
+const getReviewLinkInstruction = "把以上审核链接全部写进本轮的最后一条消息(每个地址单独一行,写明用途,由用户挑能打开的),然后结束本轮;只有在无法后台运行 mockit wait 时,才请用户选好后回一句话,再调 mockit_get_review 取结果。"
 
 // ---- HTTP 薄封装 ----
 
@@ -399,7 +397,7 @@ func (s *server) toolSubmit(ctx context.Context, raw json.RawMessage) (string, b
 			}
 		}
 	}
-	b.WriteString(linkInstruction)
+	b.WriteString(s.submitLinkInstruction(r.ID))
 	return b.String(), false
 }
 
@@ -552,6 +550,13 @@ func (s *server) toolGetReview(ctx context.Context, raw json.RawMessage) (string
 	if err := json.Unmarshal(body, &d); err != nil {
 		return "详情响应解析失败: " + err.Error(), true
 	}
+	return s.renderReview(d, lk), false
+}
+
+// renderReview 渲染 get_review 的详情文本。待审时附全部审核链接和
+// get_review 专用转告要求;已审结果与 mockit_get_review 完全一致,
+// 供 CLI wait 复用,避免两处文案漂移。
+func (s *server) renderReview(d submissionJSON, lk *lifecycle.Lock) string {
 	var b strings.Builder
 	project := s.project()
 	if d.ProjectKey != "" && project.Key != "" && d.ProjectKey != project.Key {
@@ -604,9 +609,9 @@ func (s *server) toolGetReview(ctx context.Context, raw json.RawMessage) (string
 	if d.Status == "pending" {
 		b.WriteString("\n")
 		s.reviewLinks(&b, lk, "/s/"+d.ID)
-		b.WriteString(linkInstruction)
+		b.WriteString(getReviewLinkInstruction)
 	}
-	return b.String(), false
+	return b.String()
 }
 
 func (s *server) toolList(ctx context.Context, raw json.RawMessage) (string, bool) {

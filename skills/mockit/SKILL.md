@@ -1,6 +1,7 @@
 ---
 name: mockit
 description: 当用户要做 mock、mock 页面、原型页面、多方案对比、方案对比、页面拍板，或想在手机/电脑上看效果、对比候选设计，或要求升级 mockit、查看 mockit 版本时使用；用 mockit 提交 1~6 个完整页面候选，把审核链接给用户在手机或电脑上拍板，取回裁决后继续实现；升级/版本查询用 mockit_upgrade，仅在用户明确要求时调用。
+allowed-tools: Bash(mockit wait *), Bash(*/mockit wait *), mcp__mockit__mockit_submit, mcp__mockit__mockit_get_review, mcp__mockit__mockit_list
 ---
 
 # mockit · 页面候选审核闭环
