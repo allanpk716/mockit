@@ -63,6 +63,9 @@ type server struct {
 	// 缺省 upgrade.CurrentExePath。
 	currentExePath func() (string, error)
 
+	// noWakeup:客户端不会在后台命令结束时唤醒 agent(Codex)。
+	noWakeup bool
+
 	// waitSleep 是 CLI wait 重试间隔的注入点;缺省 context 感知 sleep。
 	waitSleep func(ctx context.Context, d time.Duration) error
 
@@ -214,6 +217,7 @@ func (s *server) handleLine(line string) {
 	}
 	switch req.Method {
 	case "initialize":
+		s.noWakeup = clientLacksWakeup(req.Params)
 		s.reply(req.ID, s.initializeResult(req.Params), nil)
 	case "ping":
 		s.reply(req.ID, struct{}{}, nil)

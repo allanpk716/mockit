@@ -337,3 +337,14 @@ func TestWaitCommandExecutableQuoting(t *testing.T) {
 		}
 	}
 }
+
+func TestSubmitInstructionForCodexSkipsWait(t *testing.T) {
+	if clientLacksWakeup([]byte(`{"clientInfo":{"name":"claude-code"}}`)) || clientLacksWakeup(nil) {
+		t.Fatal("只有 Codex 应判为不会唤醒")
+	}
+	s := &server{noWakeup: clientLacksWakeup([]byte(`{"clientInfo":{"name":"codex-mcp-client"}}`))}
+	got := s.submitLinkInstruction("abc123")
+	if strings.Contains(got, "wait abc123") || !strings.Contains(got, "最后一条消息") {
+		t.Fatalf("Codex 引导不应要求后台等待:%s", got)
+	}
+}

@@ -227,10 +227,25 @@ func waitTimeoutInstruction(timeout time.Duration) string {
 // submitLinkInstruction 生成提交结果末尾的顺序要求。后台命令使用当前
 // 二进制的绝对路径,路径里有空白时加引号,避免复制到 shell 后断词。
 func (s *server) submitLinkInstruction(id string) string {
+	if s.noWakeup {
+		return "把以上审核链接全部写进本轮的最后一条消息(每个地址单独一行,写明用途,由用户挑能打开的),请用户选好后回一句话,然后结束本轮;等他回话再调 mockit_get_review(不传 wait)取结果。不要运行 mockit wait,也不要挂起等待:那样用户看不到链接。"
+	}
 	return fmt.Sprintf(`接下来按顺序做:
 1. 能在后台运行命令的话(如 Claude Code 的 Bash 工具加 run_in_background),后台运行: %s —— 用户一裁决它就结束并给出结果,你会被自动唤醒。不能后台运行就跳过这步。
 2. 把以上审核链接全部写进本轮的最后一条消息(每个地址单独一行,写明用途,由用户挑能打开的),然后结束本轮。没有后台等待的,请用户选好后回一句话,你再调 mockit_get_review 取结果。
 不要在提交后直接调 mockit_get_review 挂起等待:工具调用之间写的文字用户多半看不到,他会不知道要去审。`, waitCommandText(s.currentExePathText(), id))
+}
+
+// clientLacksWakeup 按 initialize 的 clientInfo.name 判断。Codex 的后台命令
+// 结束后不会唤醒 agent,让它跑 mockit wait 只会卡住本轮、链接发不出来。
+func clientLacksWakeup(params json.RawMessage) bool {
+	var p struct {
+		ClientInfo struct {
+			Name string `json:"name"`
+		} `json:"clientInfo"`
+	}
+	_ = json.Unmarshal(params, &p)
+	return strings.Contains(strings.ToLower(p.ClientInfo.Name), "codex")
 }
 
 func (s *server) currentExePathText() string {

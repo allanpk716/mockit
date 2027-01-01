@@ -13,5 +13,6 @@
 ## Consequences
 
 - 不支持后台任务的宿主,退化为"发链接 → 用户选好后回一句 → get_review 取结果",多一次来回,但不会卡死。
+- Codex 的后台命令结束后不会唤醒 agent。实测它仍会去跑 `mockit wait`,于是 MCP 按 `clientInfo.name` 识别 Codex,直接给出不含等待命令的引导。
 - 首次运行 `mockit wait` 时宿主可能请求一次权限;技能声明了 allowed-tools 以减少打扰。
 - `get_review` 的 `wait` 参数保留,兼容旧技能。
