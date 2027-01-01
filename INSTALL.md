@@ -2,7 +2,7 @@
 
 > 给 AI 助手：用户让你「按 INSTALL.md 装 mockit」时，运行下面对应平台的一条命令，把输出转告用户，再提醒用户**完全退出并重新打开** AI 助手。不要自己手改配置文件，除非走到「手动安装」。
 
-支持 Windows（x64）、macOS（Intel / Apple 芯片）、Linux（x64）。
+支持 Windows（x64）、macOS（Intel / Apple 芯片）、Linux（x64 / ARM64）。
 
 ## 一条命令安装
 
@@ -58,7 +58,8 @@ irm https://github.com/allanpk716/mockit/releases/latest/download/install.ps1 | 
    | Windows | `mockit-windows-amd64.exe` |
    | macOS Apple 芯片 | `mockit-darwin-arm64` |
    | macOS Intel | `mockit-darwin-amd64` |
-   | Linux | `mockit-linux-amd64` |
+   | Linux x64 | `mockit-linux-amd64` |
+   | Linux ARM64 | `mockit-linux-arm64` |
 
 2. 改名为 `mockit`（Windows 为 `mockit.exe`），放到一个固定的文件夹，以后不要移动。macOS / Linux 再运行 `chmod +x mockit`；macOS 用浏览器下载的，还要运行 `xattr -d com.apple.quarantine mockit` 解除拦截。
 3. 在那个文件夹里运行 `./mockit setup`（Windows：`.\mockit.exe setup`）。

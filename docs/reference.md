@@ -120,7 +120,7 @@ go build -o mockit .   # 依赖已 vendor，离线可构建
 go test ./...
 ```
 
-推送 `v*` tag 触发 GitHub Actions：测试 → 版本核对 → 四平台构建 → 发布 release。打 tag 前要把 `main.go`、`internal/mcp/mcp.go`、`internal/server/server.go` 三处 `Version` 改成同一版本，不一致会失败。`./scripts/release.sh` 只在本地组装核对，不发布。
+推送 `v*` tag 触发 GitHub Actions：测试 → 版本核对 → 五平台构建 → 发布 release。打 tag 前要把 `main.go`、`internal/mcp/mcp.go`、`internal/server/server.go` 三处 `Version` 改成同一版本，不一致会失败。`./scripts/release.sh` 只在本地组装核对，不发布。
 
 ## 已知取舍
 
