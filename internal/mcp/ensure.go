@@ -4,18 +4,24 @@ package mcp
 //
 // 流程:读 server.lock → 活持有 ping 通:可用(同版本,或 ADR 0001 下
 // 更新的 serve)即复用 / 否则带 token 停旧并等确认退出后才清残骸(停旧
-// 失败不清理活持有)→ 冷启动:取
-// start.lock(超时改锁外轮询等就绪)→ 复查 → spawn serve(零闪窗)→
-// 等实例锁就绪 → 释放 start.lock。serve 活但 ping 不通 → 报错提示人工
-// 处置(F9);超时按被拉起进程死活分别处理。
+// 失败不清理活持有)→ 冷启动:取 start.lock(超时改锁外轮询等就绪)→
+// 复查 → 经中间进程 `serve --detach` 拉起真正 serve(见 detach.go)→
+// 按 pid + 实例锁等就绪 → 释放 start.lock。serve 活但 ping 不通 → 报错
+// 提示人工处置(F9);超时按 pid 死活分别处理,死时带 spawn.log 的原因。
 //
 // 错误文本红线:不得携带内部 URL(经 errText 清洗)。
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"mockit/internal/config"
@@ -37,26 +43,10 @@ var (
 // f9Hint 是"serve 活但 ping 不通"的统一人工处置提示(F9)。
 const f9Hint = "serve 进程存活但 ping 不通,疑似卡死;请人工处置(结束该进程后重试,或手工运行 mockit serve 观察输出)"
 
-// childProc 是被拉起进程的非阻塞存活探测句柄。
-type childProc struct {
-	done chan error // Wait 落定(收到值或通道关闭)即视为进程退出
-}
-
-// Exited 非阻塞报告被拉起进程是否已退出。
-func (c *childProc) Exited() bool {
-	if c == nil || c.done == nil {
-		return false
-	}
-	select {
-	case <-c.done:
-		return true
-	default:
-		return false
-	}
-}
-
-// spawnFunc 拉起一个 serve 进程;生产实现 defaultSpawnServe,测试注入。
-type spawnFunc func() (*childProc, error)
+// spawnFunc 拉起真正 serve 并返回其 pid;生产实现 defaultSpawnServe
+// (经 serve --detach 中间进程),测试注入。serve 是孤儿,由 init 回收,
+// mcp 不持有也不 Wait 它——判活只能靠 PIDAlive。
+type spawnFunc func() (int, error)
 
 // ensureServer 定位或拉起 serve,返回可用实例的 lock 记录。
 func ensureServer(cfg *config.Config, spawn spawnFunc) (*lifecycle.Lock, error) {
@@ -189,15 +179,15 @@ func coldStart(cfg *config.Config, spawn spawnFunc) (*lifecycle.Lock, error) {
 		}
 	}
 
-	child, err := spawn()
+	pid, err := spawn()
 	if err != nil {
 		return nil, fmt.Errorf("拉起 serve 失败: %v", errText(err))
 	}
 
-	// 等实例锁就绪;超时按被拉起进程死活分别处理。
+	// 等实例锁就绪;超时按 serve pid 死活分别处理。
 	deadline := time.Now().Add(ensureReadyTimeout)
 	for {
-		if child.Exited() {
+		if !lifecycle.PIDAlive(pid) {
 			// 进程死:复查一次——期间若有别的 serve 就绪则复用,否则清残骸报错。
 			if lk, ok := waitReady(cfg.DataDir, ensurePollInterval); ok && serveUsable(lk.Version) {
 				return lk, nil
@@ -205,7 +195,7 @@ func coldStart(cfg *config.Config, spawn spawnFunc) (*lifecycle.Lock, error) {
 			if p2, perr := lifecycle.ProbeLock(cfg.DataDir); perr == nil && p2.DeadResidue() {
 				_ = lifecycle.CleanResidue(cfg.DataDir)
 			}
-			return nil, errors.New("拉起的 serve 启动中退出(未就绪);可手工运行 mockit serve 查看报错")
+			return nil, spawnFailureError(cfg.DataDir)
 		}
 		p, err := lifecycle.ProbeLock(cfg.DataDir)
 		if err == nil && p.Exists && p.LiveHeld() && p.Alive && p.Rec != nil {
@@ -217,11 +207,11 @@ func coldStart(cfg *config.Config, spawn spawnFunc) (*lifecycle.Lock, error) {
 			return nil, fmt.Errorf("拉起的 serve 版本异常(%s ≠ %s),请人工处置", p.Rec.Version, Version)
 		}
 		if time.Now().After(deadline) {
-			if child.Exited() {
+			if !lifecycle.PIDAlive(pid) {
 				if p2, perr := lifecycle.ProbeLock(cfg.DataDir); perr == nil && p2.DeadResidue() {
 					_ = lifecycle.CleanResidue(cfg.DataDir)
 				}
-				return nil, errors.New("拉起的 serve 启动中退出(未就绪);可手工运行 mockit serve 查看报错")
+				return nil, spawnFailureError(cfg.DataDir)
 			}
 			return nil, fmt.Errorf("serve 拉起后 %v 内未就绪且进程仍在;%s", ensureReadyTimeout, f9Hint)
 		}
@@ -229,20 +219,102 @@ func coldStart(cfg *config.Config, spawn spawnFunc) (*lifecycle.Lock, error) {
 	}
 }
 
-// defaultSpawnServe 生产实现:以本二进制拉起 `mockit serve`(detached;
-// Windows 必须 HideWindow——零闪窗铁律)。子进程继承环境与家目录配置,
-// 与本进程解析出同一份 config。
-func defaultSpawnServe() (*childProc, error) {
-	exe, err := os.Executable()
+// currentExe 定位自身可执行文件;包级变量供真实进程测试注入(指向
+// go build 出的 mockit,而非测试二进制)。
+var currentExe = os.Executable
+
+// ensureSpawnHandshake 是等中间进程交回 serve pid 的期限;正常在毫秒级,
+// 超时视为中间进程卡死,杀掉并报错,不让工具调用无限挂起。包级变量供测试缩短。
+var ensureSpawnHandshake = 10 * time.Second
+
+// defaultSpawnServe 生产实现:拉起中间进程 `mockit serve --detach`。
+// 中间进程继承环境与家目录配置,与本进程解析出同一份 config;它再拉起
+// 真正 serve 后随即退出(serve 被 init/launchd 收养)。这里读走中间进程
+// stdout 上的 serve pid 并 Wait 回收中间进程,不留僵尸。
+func defaultSpawnServe() (int, error) {
+	exe, err := currentExe()
 	if err != nil {
-		return nil, fmt.Errorf("定位自身可执行文件失败: %w", err)
+		return 0, fmt.Errorf("定位自身可执行文件失败: %w", err)
 	}
-	cmd := exec.Command(exe, "serve")
+	cmd := exec.Command(exe, "serve", "--detach")
 	cmd.SysProcAttr = procAttr()
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("启动 serve 进程失败: %w", err)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return 0, fmt.Errorf("创建中间进程 stdout 管道失败: %w", err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	return &childProc{done: done}, nil
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("启动 serve 拉起进程失败: %w", err)
+	}
+	// 中间进程打印 pid 后立即退出:读一行即 EOF;先读完再 Wait,避免
+	// Wait 关闭管道后读取悬空。整体限期,防中间进程意外卡死拖死工具调用。
+	type handshake struct {
+		line    string
+		readErr error
+		waitErr error
+	}
+	done := make(chan handshake, 1)
+	go func() {
+		line, readErr := bufio.NewReader(stdout).ReadString('\n')
+		waitErr := cmd.Wait() // 中间进程必回收(它活得极短)
+		done <- handshake{line, readErr, waitErr}
+	}()
+	var hs handshake
+	select {
+	case hs = <-done:
+	case <-time.After(ensureSpawnHandshake):
+		_ = cmd.Process.Kill()
+		return 0, fmt.Errorf("serve 拉起进程 %v 内未交回 pid,已结束它", ensureSpawnHandshake)
+	}
+	if hs.waitErr != nil {
+		if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+			return 0, fmt.Errorf("serve 拉起进程退出(%v): %s", errText(hs.waitErr), msg)
+		}
+		return 0, fmt.Errorf("serve 拉起进程异常退出: %v", errText(hs.waitErr))
+	}
+	if hs.readErr != nil && hs.readErr != io.EOF && strings.TrimSpace(hs.line) == "" {
+		return 0, fmt.Errorf("读 serve pid 失败: %v", hs.readErr)
+	}
+	pid, perr := strconv.Atoi(strings.TrimSpace(hs.line))
+	if perr != nil || pid <= 0 {
+		if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+			return 0, fmt.Errorf("serve 拉起进程未返回 pid: %s", msg)
+		}
+		return 0, errors.New("serve 拉起进程未返回 pid")
+	}
+	return pid, nil
+}
+
+// spawnFailureError 汇总“serve 启动中退出”的原因:取 spawn.log 里最后一行
+// 有用的报错(真实 serve 的 stderr 由中间进程接进该文件),让配置错误
+// 这类可直接修复的信息直达工具输出,而不是只说“启动中退出”。
+func spawnFailureError(dataDir string) error {
+	if line := lastUsefulLine(filepath.Join(dataDir, "logs", "spawn.log")); line != "" {
+		return fmt.Errorf("serve 启动失败: %s", line)
+	}
+	return errors.New("拉起的 serve 启动中退出(未就绪且未留下报错);可手工运行 mockit serve 查看输出")
+}
+
+// lastUsefulLine 从文件尾部找最后一行非空文本(去常见的日志前缀),
+// 没有或读不到返回空串。截断到一行,避免把整份日志灌进工具输出。
+func lastUsefulLine(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) > 64<<10 {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		// serve 自己的日志带 "mockit serve: " 前缀,剥掉后更像一句人话
+		line = strings.TrimPrefix(line, "mockit serve: ")
+		if len(line) > 300 {
+			line = line[:300] + "…"
+		}
+		return line
+	}
+	return ""
 }

@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -21,7 +20,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -31,7 +29,7 @@ import (
 )
 
 // Version 与 main.go 的 Version 常量保持同步(勿 import main;两处同步维护)。
-const Version = "0.4.0"
+const Version = "0.5.0"
 
 // maxBindAttempts 端口漂移尝试次数:配置端口起,被占 +1,最多这多个(D8)。
 const maxBindAttempts = 10
@@ -69,7 +67,10 @@ func Serve(cfg *config.Config) int {
 		return 1
 	}
 	defer logFile.Close()
-	lg := log.New(io.MultiWriter(os.Stderr, logFile), "mockit ", log.LstdFlags)
+	// stderr 可关:MCP 拉起的实例就绪后不再写 stderr(那里接着 spawn.log,
+	// 请求日志会把 spawn.log 撑到无限大);手动终端运行不受影响。
+	sink := newServeLogSink(os.Stderr, logFile)
+	lg := log.New(sink, "mockit ", log.LstdFlags)
 
 	// 实例锁检查:每机唯一 serve(D17)。输家在触碰 store/端口前退出。
 	if code := checkInstance(cfg.DataDir, lg); code != 0 {
@@ -100,17 +101,11 @@ func Serve(cfg *config.Config) int {
 		ln.Close()
 		return 1
 	}
-	// 对外基址主机(票 09/D16 三层):external_url 已在启动时校验,直接用
-	// (与校验同口径 TrimSpace);未配置则探测 NetBird 段唯一命中;
-	// 歧义/零命中留空——server 照常启动,仅 submit 侧在基址不可定时报错。
-	baseHost := strings.TrimSpace(cfg.ExternalURL)
-	if baseHost == "" {
-		if baseHost = detectBaseHost(); baseHost == "" {
-			lg.Println("未配置 external_url 且 100.64.0.0/10 无唯一命中,base_host 留空:submit 将报无法确定手机可达地址")
-		} else {
-			lg.Printf("base_host 取探测地址: %s", baseHost)
-		}
-	}
+	// base_host 仅服务旧版 MCP(0.4.0 拼单条链接用);新版工具输出与页面
+	// 都实时枚举全部地址。选值:external_url > vpn > lan > 127.0.0.1,
+	// 保证旧 MCP 在任何网络环境都能拼出一条大概率可达的链接。
+	baseHost := pickBaseHost(cfg.ExternalURL, cfg.Addr)
+	lg.Printf("base_host=%s", baseHost)
 	guard, err := acquireInstance(cfg.DataDir, port, token, baseHost, lg)
 	if err != nil {
 		lg.Printf("写实例锁失败,关闭监听退出: %v", err)
@@ -118,8 +113,15 @@ func Serve(cfg *config.Config) int {
 		return 1
 	}
 	defer guard.Release()
+	if detachedServe() {
+		// 就绪分界:实例锁已写好。此后 serve.log 继续记请求,stderr(spawn.log)
+		// 不再收日志;启动失败的原因仍已在就绪前落进 spawn.log。
+		sink.QuietStderr()
+	}
 
 	s := newServer(cfg.DataDir, st, token, lg)
+	// 「换设备打开」需要实时地址与实际监听端口(漂移后的),在起 HTTP 前装好。
+	s.addrs.set(cfg.ExternalURL, cfg.Addr, port)
 	httpSrv := &http.Server{Handler: s.Handler()}
 
 	sigCh := make(chan os.Signal, 1)

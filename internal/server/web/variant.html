@@ -9,8 +9,8 @@
 :root{
   --bg:#0e1116; --surface:#171b22; --surface2:#1f242e; --border:#2a303c;
   --text:#e8eaee; --dim:#9aa3b2; --accent:#4f8cff; --chip:#2a3342;
-  --ok:#3fbf72; --bad:#e2564e;
-  --bar-h:104px; /* JS 按 #bar 实测高度覆写 */
+  --ok:#3fbf72; --bad:#e2564e; --warn:#f5a623;
+  --bar-h:141px; /* JS 按 #bar 实测高度覆写 */
 }
 *{box-sizing:border-box}
 /* hidden 兜底:作者样式(如 #x{display:flex})优先级高于 UA 的 [hidden]{display:none},会让 hidden 失效 */
@@ -23,45 +23,75 @@ body{
 }
 a{color:inherit;text-decoration:none}
 button{font:inherit;cursor:pointer;touch-action:manipulation}
-/* 全屏舞台:高度 = 视口 - 悬浮条实测高度,iframe 不被悬浮条遮挡 */
-#stage{position:fixed;top:0;left:0;right:0;bottom:var(--bar-h)}
-#frame{width:100%;height:100%;border:0;display:block;background:#fff}
+/* 全屏舞台:高度 = 视口 - 悬浮条实测高度,iframe 不被悬浮条遮挡。
+   iframe 加载期隐藏、舞台保持深色,整页跳转切换候选时不闪白。 */
+#stage{position:fixed;top:0;left:0;right:0;bottom:var(--bar-h);background:var(--bg)}
+#frame{width:100%;height:100%;border:0;display:block;background:var(--bg)}
+#frame.loading{visibility:hidden}
 #stage-msg{
   position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
   color:var(--dim);background:var(--bg);padding:24px;text-align:center;font-size:15px;
 }
-/* 底部悬浮条:候选圆点 + 常驻批注输入条 + 两个裁决按钮,尽量不遮挡候选 */
+/* 底部悬浮条:返回 + 候选胶囊 + 批注输入条 + 裁决按钮 */
 #bar{
   position:fixed;left:0;right:0;bottom:0;z-index:10;
   background:var(--surface);border-top:1px solid var(--border);
-  padding:8px 10px calc(8px + env(safe-area-inset-bottom));
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr);
+  grid-template-areas:"back pills" "note note" "actions actions" "summary summary";
+  column-gap:8px;row-gap:6px;
+  padding:6px 10px calc(6px + env(safe-area-inset-bottom));
 }
-#pills{display:flex;gap:8px;overflow-x:auto;padding:2px;margin-bottom:8px}
-.pill{
-  flex:none;min-width:34px;height:32px;padding:0 8px;
+#back{
+  grid-area:back;flex:none;height:36px;min-width:38px;
   display:flex;align-items:center;justify-content:center;
+  background:var(--surface2);border:1px solid var(--border);border-radius:8px;
+  color:var(--dim);font-size:16px;user-select:none;
+}
+#back:active{opacity:.85}
+.back-label{display:none}
+#pills{
+  grid-area:pills;min-width:0;
+  display:flex;gap:6px;overflow-x:auto;
+  -webkit-overflow-scrolling:touch;scrollbar-width:none;
+}
+#pills::-webkit-scrollbar{display:none}
+.pill{
+  flex:none;height:36px;padding:0 10px;
+  display:flex;align-items:center;gap:4px;
   border-radius:999px;background:var(--surface2);border:1px solid var(--border);
-  color:var(--dim);font-size:14px;user-select:none;
+  color:var(--dim);font-size:14px;user-select:none;white-space:nowrap;
+}
+.pill:active{opacity:.85}
+.pill .seq{flex:none;color:var(--dim);font-size:12px}
+.pill .label{
+  display:block;max-width:10em;overflow:hidden;text-overflow:ellipsis;
 }
 .pill.cur{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
-.bar-row{display:flex;gap:8px;align-items:center}
-.btn{
-  flex:1;border:0;border-radius:8px;padding:10px 16px;font-weight:600;user-select:none;
-}
-.btn:active{opacity:.85}
-#btn-primary{background:var(--accent);color:#fff}
-#btn-reject{background:rgba(226,86,78,.16);color:var(--bad);border:1px solid rgba(226,86,78,.4)}
-.btn[disabled]{opacity:.45;cursor:default}
-#note-chip{color:var(--dim);font-size:12px;margin-top:6px;word-break:break-all}
-/* 常驻批注输入条:一眼可见能写批注,点它展开多行面板;有草稿时显示草稿首行 */
+.pill.cur .seq{color:rgba(255,255,255,.8)}
 #note-entry{
-  display:block;width:100%;margin:0 0 8px;padding:9px 12px;text-align:left;
+  grid-area:note;display:block;width:100%;min-height:38px;margin:0;
+  padding:8px 12px;text-align:left;
   background:var(--surface2);border:1px solid var(--border);border-radius:8px;
   color:var(--dim);font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 #note-entry.filled{color:var(--text)}
-#panel-choose{background:var(--accent);color:#fff}
-#panel-reject{background:rgba(226,86,78,.16);color:var(--bad);border:1px solid rgba(226,86,78,.4)}
+.bar-row{grid-area:actions;display:flex;gap:8px;align-items:center}
+.btn{
+  /* 390px 宽三按钮同排不折行:字号收到 15px、横向留白收窄、禁换行禁截断;
+     42px 点击高度按手机可用性下限 */
+  flex:1;min-height:42px;border:0;border-radius:8px;padding:10px 6px;
+  font-size:15px;font-weight:600;user-select:none;white-space:nowrap;overflow:visible;
+}
+.btn:active{opacity:.85}
+#btn-primary{background:var(--accent);color:#fff}
+#btn-warn{background:rgba(245,166,35,.16);color:var(--warn);border:1px solid rgba(245,166,35,.4)}
+#btn-reject{background:rgba(226,86,78,.16);color:var(--bad);border:1px solid rgba(226,86,78,.4)}
+.btn[disabled]{opacity:.45;cursor:default}
+#note-chip{
+  grid-area:summary;color:var(--dim);font-size:12px;min-width:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
 /* 底部批注面板:点任一裁决按钮弹出,给多行批注足够空间 */
 #panel-backdrop{
   position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.5);
@@ -87,20 +117,63 @@ button{font:inherit;cursor:pointer;touch-action:manipulation}
 #err{color:var(--bad);font-size:13px;word-break:break-all;flex:1;min-width:0;text-align:right}
 .panel-row{display:flex;gap:8px;margin-top:10px}
 #panel-cancel{background:var(--surface2);color:var(--dim);border:1px solid var(--border)}
-#panel-ok{background:var(--accent);color:#fff}
+#panel-ok.ok{background:var(--accent);color:#fff;border:0}
+#panel-ok.warn{background:rgba(245,166,35,.16);color:var(--warn);border:1px solid rgba(245,166,35,.4)}
+#panel-ok.reject{background:rgba(226,86,78,.16);color:var(--bad);border:1px solid rgba(226,86,78,.4)}
+#panel-choose{background:var(--accent);color:#fff}
+#panel-warn{background:rgba(245,166,35,.16);color:var(--warn);border:1px solid rgba(245,166,35,.4)}
+#panel-reject{background:rgba(226,86,78,.16);color:var(--bad);border:1px solid rgba(226,86,78,.4)}
+
+/* 桌面(≥900px):底栏收成一行,总高 64px;
+   左返回 + 候选胶囊,中间批注输入条(≤420px 可伸缩),右裁决按钮按内容宽。 */
+@media (min-width:900px){
+  #bar{
+    display:flex;align-items:center;gap:10px;height:64px;
+    padding:0 18px;
+  }
+  #back{
+    height:36px;padding:0 8px 0 4px;background:transparent;border:0;
+    border-radius:6px;font-size:14px;color:var(--dim);
+  }
+  #back:hover{color:var(--text)}
+  .back-label{display:inline}
+  #pills{
+    flex:0 1 auto;min-width:120px;height:36px;padding:0;
+    overflow-x:auto;
+  }
+  #note-entry{
+    flex:1 1 auto;min-width:0;max-width:420px;width:auto;
+    height:36px;min-height:0;
+  }
+  .bar-row{flex:none;grid-area:auto;margin-left:auto}
+  .btn{flex:none;min-height:38px;padding:8px 14px}
+  #note-chip{
+    flex:1 1 auto;grid-area:auto;min-width:0;max-width:420px;
+    margin:0;
+  }
+  /* 批注面板不再横跨整屏:限宽 560px 居中贴底。 */
+  #panel{
+    left:50%;right:auto;bottom:24px;transform:translateX(-50%);
+    width:560px;max-width:calc(100vw - 48px);
+    border:1px solid var(--border);border-radius:14px;
+    padding:14px 16px;
+  }
+}
 </style>
 </head>
 <body data-page="variant">
 <div id="stage">
-  <iframe id="frame" title="候选页面"></iframe>
+  <iframe id="frame" class="loading" title="候选页面"></iframe>
   <div id="stage-msg" hidden></div>
 </div>
 
 <div id="bar">
-  <div id="pills"></div>
-  <button type="button" id="note-entry">写批注…(打回必填)</button>
+  <a id="back" href="../" aria-label="全部候选"><span class="back-mark">‹</span><span class="back-label">全部候选</span></a>
+  <div id="pills" aria-label="候选"></div>
+  <button type="button" id="note-entry">写批注…(要改、打回时必填)</button>
   <div class="bar-row">
     <button type="button" id="btn-primary" class="btn">通过</button>
+    <button type="button" id="btn-warn" class="btn">要改</button>
     <button type="button" id="btn-reject" class="btn">打回</button>
   </div>
   <div id="note-chip" hidden></div>
@@ -110,19 +183,21 @@ button{font:inherit;cursor:pointer;touch-action:manipulation}
 <div id="panel" hidden role="dialog" aria-label="裁决批注">
   <h2 id="panel-title"></h2>
   <p id="panel-hint"></p>
-  <textarea id="comment" placeholder="批注(打回必填)" autocomplete="off"></textarea>
+  <textarea id="comment" placeholder="写批注…(要改、打回时必填)" autocomplete="off"></textarea>
   <div class="panel-meta">
     <span id="count"></span>
     <span id="err" hidden></span>
   </div>
   <div class="panel-row">
     <button type="button" id="panel-cancel" class="btn">取消</button>
-    <button type="button" id="panel-ok" class="btn">确认</button>
+    <button type="button" id="panel-ok" class="btn ok">确认</button>
     <button type="button" id="panel-choose" class="btn" hidden>选它</button>
+    <button type="button" id="panel-warn" class="btn" hidden>选它,要改</button>
     <button type="button" id="panel-reject" class="btn" hidden>打回</button>
   </div>
 </div>
 
+<script src="/assets/common.js"></script>
 <script>
 (function(){
 'use strict';
@@ -134,6 +209,7 @@ var sub = null;
 var multi = false;
 var busy = false;
 var panelDecision = '';
+var panelChanges = false; /* 面板当前是否「选它,要改」(决策仍是 approve/choose) */
 /* 批注上限 2000 字,按字符计(码点,非字节/UTF-16 码元),与服务端
  /api/review 校验同口径。textarea 自带 maxlength 按 UTF-16 码元计数
  (emoji 记 2),会拦在 2000 字符之前,故不设 maxlength,计数与超限
@@ -141,6 +217,8 @@ var panelDecision = '';
 var MAX_COMMENT = 2000;
 /* 已审态底栏摘要的批注截断长度(约 60 字),全文在详情页展示 */
 var SUMMARY_LEN = 60;
+/* 常驻批注输入条的占位文案 */
+var NOTE_PLACEHOLDER = '写批注…(要改、打回时必填)';
 
 function fail(msg){
   $('frame').style.display = 'none';
@@ -156,23 +234,6 @@ function showErr(msg){
   e.hidden = false;
 }
 function hideErr(){ $('err').hidden = true; }
-function decisionText(s){
-  if(s.decision === 'approve') return '通过';
-  if(s.decision === 'reject') return '打回';
-  if(s.decision === 'choose'){
-    var label = '', vs = s.variants || [];
-    for(var i = 0; i < vs.length; i++){
-      if(vs[i].seq === s.chosen_variant){ label = vs[i].label; break; }
-    }
-    return '选中 候选 ' + s.chosen_variant + '·' + label;
-  }
-  return '已审';
-}
-function esc(s){
-  return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
-    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
-  });
-}
 /* 按字符数计(码点),与服务端按 rune 计一致 */
 function charCount(s){
   return Array.from(String(s == null ? '' : s)).length;
@@ -189,27 +250,49 @@ function fitBar(){
   document.documentElement.style.setProperty('--bar-h', bar.offsetHeight + 'px');
 }
 
+/* iframe 载入完成才显示:整页跳转切换候选时,舞台先保持深色,不闪白。 */
+function showFrame(){ $('frame').classList.remove('loading'); }
+$('frame').addEventListener('load', showFrame);
+
 function init(){
   var vs = sub.variants || [];
-  var cur = null, ph = '';
+  var curVariant = null, ph = '';
   for(var i = 0; i < vs.length; i++){
     var v = vs[i];
-    if(v.seq === n) cur = v;
-    ph += '<a class="pill' + (v.seq === n ? ' cur' : '') + '" href="/s/' + id + '/v' + v.seq + '" title="' + esc(v.label) + '">' + v.seq + '</a>';
+    var isCur = v.seq === n;
+    var label = v.label || ('候选 ' + v.seq);
+    if(isCur) curVariant = v;
+    ph += '<a class="pill' + (isCur ? ' cur' : '') + '" href="/s/' + id + '/v' + v.seq + '"'
+      + (isCur ? ' aria-current="page"' : '')
+      + ' title="' + esc(label) + '">'
+      + '<span class="seq">' + v.seq + '</span><span class="label">' + esc(label) + '</span></a>';
   }
   $('pills').innerHTML = ph;
-  if(!cur){ fail('候选 ' + n + ' 不存在'); return; }
+  if(!curVariant){ fail('候选 ' + n + ' 不存在'); return; }
 
-  $('frame').src = '/raw/' + id + '/' + n + '/index.html';
+  if(curVariant.cleaned){
+    /* 页面清理后 raw 会回 404 JSON;壳页给一句人话,候选/裁决信息仍可看 */
+    $('frame').style.display = 'none';
+    var msg = $('stage-msg');
+    msg.textContent = '该候选页面已清理(超过页面保留期);裁决与批注仍在,可回详情页查看';
+    msg.hidden = false;
+  }else{
+    $('frame').classList.add('loading');
+    /* load 要等候选引用的全部外部资源;字体/图片慢或连不上时最多藏 800ms */
+    setTimeout(showFrame, 800);
+    $('frame').src = '/raw/' + id + '/' + n + '/index.html';
+  }
 
   /* 分支:多候选=选它(choose+候选序号) / 单候选=通过(approve) */
   multi = vs.length > 1;
   $('bar').dataset.mode = multi ? 'multi' : 'single';
   $('btn-primary').textContent = multi ? '选它' : '通过';
+  $('btn-warn').textContent = multi ? '选它,要改' : '要改';
 
   if(sub.status === 'reviewed'){
     /* 终态:按钮停用,底栏只显摘要(批注截断约 60 字,详情页看全文) */
     $('btn-primary').disabled = true;
+    $('btn-warn').disabled = true;
     $('btn-reject').disabled = true;
     $('note-entry').hidden = true; /* 已审不可再写,只看摘要 */
     var chip = $('note-chip');
@@ -217,7 +300,49 @@ function init(){
     chip.hidden = false;
   }
   fitBar();
+  /* 放在按钮文案/摘要确定之后:底栏行内宽度此时才稳定,当前胶囊才能
+     按 最终 可视宽度滚入可见区(居中),不带动整页滚动 */
+  scrollCurrentPill();
 }
+
+function scrollCurrentPill(){
+  var pills = $('pills');
+  var cur = pills.querySelector('.pill.cur');
+  if(!cur) return;
+  pills.scrollLeft = cur.offsetLeft - (pills.clientWidth - cur.offsetWidth) / 2;
+}
+
+/* ---- 候选切换(整页跳转,保留原动线) ---- */
+function goVariant(delta){
+  if(!sub) return;
+  var vs = sub.variants || [];
+  if(vs.length < 2) return;
+  var idx = 0;
+  for(var i = 0; i < vs.length; i++){
+    if(vs[i].seq === n) idx = i;
+  }
+  var j = idx + delta;
+  if(j < 0 || j >= vs.length) return;
+  location.href = '/s/' + id + '/v' + vs[j].seq;
+}
+
+/* 键盘:←/→ 切候选(输入框聚焦或面板打开时不响应);Esc 关面板;
+   面板内 Ctrl/Cmd+Enter 触发唯一的确认键。焦点在 iframe 内收不到,属正常。 */
+document.addEventListener('keydown', function(e){
+  if(e.key === 'Escape'){ closePanel(); return; }
+  if((e.ctrlKey || e.metaKey) && e.key === 'Enter'){
+    if(!$('panel').hidden && !$('panel-ok').hidden){
+      e.preventDefault();
+      confirmPanel();
+    }
+    return;
+  }
+  if(e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  if(!$('panel').hidden) return;
+  var ae = document.activeElement;
+  if(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
+  goVariant(e.key === 'ArrowLeft' ? -1 : 1);
+});
 
 /* ---- 底部批注面板 ---- */
 
@@ -251,24 +376,32 @@ function updateCount(){
 }
 
 /* decision 为空 = 从常驻输入条进入的「写批注」模式:先写,写完在面板里
-   直接点 选它/通过 或 打回 裁决;非空 = 从底栏按钮进入,只有一个确认键 */
-function openPanel(decision){
+   直接点 选它/通过、选它要改 或 打回;非空 = 从底栏按钮进入,只有一个确认键。
+   changes=true 是「选它,要改」:decision 仍是 approve/choose,附 needs_changes。 */
+function openPanel(decision, changes){
   if(busy || !sub || sub.status === 'reviewed') return;
   panelDecision = decision;
+  panelChanges = !!changes && decision !== 'reject';
   var write = decision === '';
   var isReject = decision === 'reject';
   var primary = multi ? '选它' : '通过';
-  $('panel-title').textContent = write ? '批注' : (isReject ? '打回' : primary);
+  $('panel-title').textContent = write ? '批注' : (isReject ? '打回' : (panelChanges ? '选它,要改' : primary));
   $('panel-hint').textContent = write
-    ? '写完直接点下方「' + primary + '」或「打回」;打回时批注必填'
+    ? '写完直接点下方「' + primary + '」「选它,要改」或「打回」;打回、要改时批注必填'
     : isReject
     ? '说明哪里不行、往哪改;批注必填'
-    : '批注可写可不写,可顺带补充“选这个但把 X 改一下”';
-  $('panel-ok').textContent = isReject ? '确认打回' : '确认' + primary;
+    : panelChanges
+    ? '方向就它了;写清要改什么,改完会再给你看一次'
+    : '批注可写可不写;想让 AI 改完再给你看一次,请用「' + (multi ? '选它,要改' : '要改') + '」';
+  $('panel-ok').textContent = isReject ? '确认打回' : (panelChanges ? '确认,要改' : '确认' + primary);
+  /* 确认键与触发按钮同色:通过=蓝,要改=琥珀,打回=红 */
+  $('panel-ok').className = 'btn ' + (isReject ? 'reject' : (panelChanges ? 'warn' : 'ok'));
   $('panel-ok').hidden = write;
   $('panel-choose').hidden = !write;
+  $('panel-warn').hidden = !write;
   $('panel-reject').hidden = !write;
   $('panel-choose').textContent = primary;
+  $('panel-warn').textContent = multi ? '选它,要改' : '要改';
   $('panel-cancel').textContent = write ? '收起' : '取消';
   hideErr();
   updateCount();
@@ -287,7 +420,7 @@ function closePanel(){
 function syncEntry(){
   var v = $('comment').value.trim();
   var e = $('note-entry');
-  e.textContent = v ? v.split(/\r?\n/)[0] : '写批注…(打回必填)';
+  e.textContent = v ? v.split(/\r?\n/)[0] : NOTE_PLACEHOLDER;
   e.classList.toggle('filled', !!v);
 }
 
@@ -296,6 +429,7 @@ function setBusy(b){
   $('panel-ok').disabled = b;
   $('panel-cancel').disabled = b;
   $('panel-choose').disabled = b;
+  $('panel-warn').disabled = b;
   $('panel-reject').disabled = b;
 }
 
@@ -307,13 +441,17 @@ function confirmPanel(){
     showErr('打回必须写批注,说明哪里不行、往哪改'); /* 前端拦截,服务端兜底 400 */
     return;
   }
+  if(panelChanges && comment === ''){
+    showErr('改后再审必须写批注,说明要改什么'); /* 前端拦截,服务端兜底 400 */
+    return;
+  }
   if(charCount(comment) > MAX_COMMENT){
     showErr('批注超过 2000 字上限(按字符计),请精简后重试'); /* 前端拦截,服务端兕底 400 */
     return;
   }
   setBusy(true);
   hideErr();
-  var body = { id: id, decision: panelDecision, comment: comment };
+  var body = { id: id, decision: panelDecision, comment: comment, needs_changes: panelChanges };
   if(panelDecision === 'choose') body.variant = n; /* choose 必须携带候选序号 */
   fetch('/api/review', {
     method: 'POST',
@@ -322,7 +460,7 @@ function confirmPanel(){
   }).then(function(r){
     return r.json().then(function(j){ return { ok: r.ok, j: j }; });
   }).then(function(res){
-    if(res.ok){ clearDraft(); location.href = '/s/' + id; return; } /* 成功 → 清草稿,回详情页;失败不清,批注不丢 */
+    if(res.ok){ clearDraft(); location.href = '/s/' + id + '?reviewed=1'; return; } /* 成功 → 清草稿,回详情页;详情页据此显示一次绿色提示 */
     setBusy(false);
     showErr('裁决失败: ' + ((res.j && res.j.error) ? res.j.error : '未知错误')); /* 如已审(409)面板内就地显示,批注不丢 */
   }).catch(function(err){
@@ -331,12 +469,14 @@ function confirmPanel(){
   });
 }
 
-$('btn-primary').addEventListener('click', function(){ openPanel(multi ? 'choose' : 'approve'); });
+$('btn-primary').addEventListener('click', function(){ openPanel(multi ? 'choose' : 'approve', false); });
+$('btn-warn').addEventListener('click', function(){ openPanel(multi ? 'choose' : 'approve', true); });
 $('btn-reject').addEventListener('click', function(){ openPanel('reject'); });
 $('panel-ok').addEventListener('click', confirmPanel);
 $('note-entry').addEventListener('click', function(){ openPanel(''); });
-$('panel-choose').addEventListener('click', function(){ panelDecision = multi ? 'choose' : 'approve'; confirmPanel(); });
-$('panel-reject').addEventListener('click', function(){ panelDecision = 'reject'; confirmPanel(); });
+$('panel-choose').addEventListener('click', function(){ panelDecision = multi ? 'choose' : 'approve'; panelChanges = false; confirmPanel(); });
+$('panel-warn').addEventListener('click', function(){ panelDecision = multi ? 'choose' : 'approve'; panelChanges = true; confirmPanel(); });
+$('panel-reject').addEventListener('click', function(){ panelDecision = 'reject'; panelChanges = false; confirmPanel(); });
 $('panel-cancel').addEventListener('click', closePanel);
 $('panel-backdrop').addEventListener('click', closePanel);
 $('comment').addEventListener('input', function(){
@@ -349,8 +489,8 @@ $('comment').value = loadDraft();
 updateCount();
 syncEntry();
 
-window.addEventListener('resize', fitBar);
-window.addEventListener('load', fitBar);
+window.addEventListener('resize', function(){ fitBar(); scrollCurrentPill(); });
+window.addEventListener('load', function(){ fitBar(); scrollCurrentPill(); });
 
 if(!m){
   fail('链接不合法');

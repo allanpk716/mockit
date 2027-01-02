@@ -24,14 +24,14 @@ func testStore(t *testing.T) *Store {
 
 func mustCreate(t *testing.T, s *Store, id string) {
 	t.Helper()
-	if err := s.CreateSubmission(id, "标题 "+id, "", "", ""); err != nil {
+	if err := s.CreateSubmission(id, "标题 "+id, "", "", "", ""); err != nil {
 		t.Fatalf("CreateSubmission(%s): %v", id, err)
 	}
 }
 
 func TestCreateAndGetNote(t *testing.T) {
 	s := testStore(t)
-	if err := s.CreateSubmission("abc123", "标题", "备注说明", "proj/a", "甲"); err != nil {
+	if err := s.CreateSubmission("abc123", "标题", "备注说明", "proj/a", "甲", ""); err != nil {
 		t.Fatalf("CreateSubmission: %v", err)
 	}
 	got, err := s.Get("abc123")
@@ -45,7 +45,7 @@ func TestCreateAndGetNote(t *testing.T) {
 		t.Errorf("来源项目应入库,得 key=%q name=%q", got.ProjectKey, got.ProjectName)
 	}
 	// 空 note 也是合法入库形态,回空串
-	if err := s.CreateSubmission("def456", "标题2", "", "", ""); err != nil {
+	if err := s.CreateSubmission("def456", "标题2", "", "", "", ""); err != nil {
 		t.Fatalf("CreateSubmission(空 note): %v", err)
 	}
 	got2, err := s.Get("def456")
@@ -126,6 +126,9 @@ func TestOpenMigratesLegacySubmissionProjects(t *testing.T) {
 	if got.ProjectKey != "" || got.ProjectName != "" {
 		t.Fatalf("旧记录来源项目应为空,得 key=%q name=%q", got.ProjectKey, got.ProjectName)
 	}
+	if got.NeedsChanges || got.PreviousID != "" {
+		t.Fatalf("旧记录新列应取默认值,得 needs_changes=%v previous_id=%q", got.NeedsChanges, got.PreviousID)
+	}
 	// 再 Open 一次验证 ADD COLUMN 幂等。
 	if err := s.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -135,6 +138,77 @@ func TestOpenMigratesLegacySubmissionProjects(t *testing.T) {
 		t.Fatalf("reopen migrated db: %v", err)
 	}
 	defer s2.Close()
+}
+
+// TestOpenMigratesV040NewColumns 0.4.0 库(已有来源项目列、缺
+// needs_changes/previous_id)升级:两列都补齐且默认值可用,幂等可重开。
+func TestOpenMigratesV040NewColumns(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "mockit.db"))
+	if err != nil {
+		t.Fatalf("open 0.4.0 db: %v", err)
+	}
+	// 0.4.0 schema:project_key/project_name 已在,needs_changes/previous_id 尚无
+	const schema040 = `CREATE TABLE submissions (
+		id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+		project_key TEXT NOT NULL DEFAULT '', project_name TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','reviewed')),
+		decision TEXT CHECK (decision IS NULL OR decision IN ('approve','reject','choose')),
+		chosen_variant INTEGER, comment TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL, reviewed_at INTEGER, pinned INTEGER NOT NULL DEFAULT 0,
+		files_deleted INTEGER NOT NULL DEFAULT 0
+	);`
+	if _, err := db.Exec(schema040); err != nil {
+		t.Fatalf("create 0.4.0 schema: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO submissions (id,title,project_key,project_name,created_at)
+		VALUES ('old040','旧提交','proj/a','甲',1)`); err != nil {
+		t.Fatalf("seed 0.4.0 submission: %v", err)
+	}
+	_ = db.Close()
+
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open 0.4.0 db: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	got, err := s.Get("old040")
+	if err != nil {
+		t.Fatalf("Get migrated: %v", err)
+	}
+	if got.ProjectKey != "proj/a" || got.ProjectName != "甲" {
+		t.Fatalf("来源项目列应保留,得 key=%q name=%q", got.ProjectKey, got.ProjectName)
+	}
+	if got.NeedsChanges || got.PreviousID != "" {
+		t.Fatalf("补列默认值应零值,得 needs_changes=%v previous_id=%q", got.NeedsChanges, got.PreviousID)
+	}
+	// 新列可写(下一次裁决/提交走新路径)
+	if err := s.SaveReview("old040", DecisionApprove, 0, "改这里", true); err != nil {
+		t.Fatalf("SaveReview needs_changes: %v", err)
+	}
+	got, err = s.Get("old040")
+	if err != nil {
+		t.Fatalf("Get after review: %v", err)
+	}
+	if !got.NeedsChanges {
+		t.Fatal("needs_changes 应随裁决落库")
+	}
+	// 再 Open 验证 ADD COLUMN 幂等
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	s2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen migrated db: %v", err)
+	}
+	defer s2.Close()
+	got2, err := s2.Get("old040")
+	if err != nil {
+		t.Fatalf("Get after reopen: %v", err)
+	}
+	if !got2.NeedsChanges {
+		t.Fatal("reopen 后 needs_changes 应保留")
+	}
 }
 
 func TestCreateAndGet(t *testing.T) {
@@ -194,7 +268,7 @@ func TestSaveReviewApprove(t *testing.T) {
 	mustCreate(t, s, "abc123")
 	mustAddVariant(t, s, "abc123", 1, "A", "html")
 
-	if err := s.SaveReview("abc123", "approve", 0, "可以"); err != nil {
+	if err := s.SaveReview("abc123", "approve", 0, "可以", false); err != nil {
 		t.Fatalf("SaveReview(approve): %v", err)
 	}
 	got, err := s.Get("abc123")
@@ -221,7 +295,7 @@ func TestSaveReviewChoose(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		mustAddVariant(t, s, "abc123", i, "方案", "html")
 	}
-	if err := s.SaveReview("abc123", "choose", 2, "B 更好"); err != nil {
+	if err := s.SaveReview("abc123", "choose", 2, "B 更好", false); err != nil {
 		t.Fatalf("SaveReview(choose,2): %v", err)
 	}
 	got, err := s.Get("abc123")
@@ -236,11 +310,92 @@ func TestSaveReviewChoose(t *testing.T) {
 	}
 }
 
+// TestSaveReviewNeedsChanges "选它,要改":needs_changes 随裁决落库,
+// decision 仍是 approve/choose(不新增枚举值),读回可区分。
+func TestSaveReviewNeedsChanges(t *testing.T) {
+	s := testStore(t)
+	mustCreate(t, s, "abc123")
+	mustAddVariant(t, s, "abc123", 1, "A", "html")
+	mustAddVariant(t, s, "abc123", 2, "B", "html")
+
+	if err := s.SaveReview("abc123", "choose", 2, "手机端按钮太挤", true); err != nil {
+		t.Fatalf("SaveReview(choose,2,needs_changes): %v", err)
+	}
+	got, err := s.Get("abc123")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !got.NeedsChanges {
+		t.Error("needs_changes 应落库为 true")
+	}
+	if got.Decision != "choose" || got.ChosenVariant != 2 {
+		t.Errorf("decision 应仍是 choose(选中 2),得到 %s/%d", got.Decision, got.ChosenVariant)
+	}
+	// 终态不覆盖:第二次(不带 needs_changes)不得改写已落库的位
+	if err := s.SaveReview("abc123", "approve", 0, "改判", false); !errors.Is(err, ErrAlreadyReviewed) {
+		t.Errorf("已审再裁应报 ErrAlreadyReviewed,得到 %v", err)
+	}
+	got, _ = s.Get("abc123")
+	if !got.NeedsChanges || got.Decision != "choose" {
+		t.Errorf("终态被覆盖: %+v", got)
+	}
+}
+
+// TestCreateSubmissionPreviousID 多轮关联:提交可挂上一轮 id,读回原样。
+func TestCreateSubmissionPreviousID(t *testing.T) {
+	s := testStore(t)
+	mustCreate(t, s, "round1")
+	if err := s.CreateSubmission("round2", "第二轮", "", "", "", "round1"); err != nil {
+		t.Fatalf("CreateSubmission(previous): %v", err)
+	}
+	got, err := s.Get("round2")
+	if err != nil {
+		t.Fatalf("Get(round2): %v", err)
+	}
+	if got.PreviousID != "round1" {
+		t.Errorf("previous_id 应落库,得 %q", got.PreviousID)
+	}
+	// 首轮默认空串
+	first, err := s.Get("round1")
+	if err != nil {
+		t.Fatalf("Get(round1): %v", err)
+	}
+	if first.PreviousID != "" {
+		t.Errorf("首轮 previous_id 应为空,得 %q", first.PreviousID)
+	}
+}
+
+// TestLatestNext 指向 id 的最新后续提交:多条分支取最新,没有则空串。
+func TestLatestNext(t *testing.T) {
+	s := testStore(t)
+	mustCreate(t, s, "base01")
+	// 两个后续:roundb 创建在前,roundc 在后 → 最新是 roundc
+	if err := s.CreateSubmission("roundb", "分支 B", "", "", "", "base01"); err != nil {
+		t.Fatalf("CreateSubmission(roundb): %v", err)
+	}
+	if err := s.CreateSubmission("roundc", "分支 C", "", "", "", "base01"); err != nil {
+		t.Fatalf("CreateSubmission(roundc): %v", err)
+	}
+	setCreatedAt(t, s, "roundb", time.Now().Unix()-100)
+	setCreatedAt(t, s, "roundc", time.Now().Unix()-10)
+
+	next, err := s.LatestNext("base01")
+	if err != nil {
+		t.Fatalf("LatestNext(base01): %v", err)
+	}
+	if next != "roundc" {
+		t.Errorf("最新后续应为 roundc,得 %q", next)
+	}
+	if next, err := s.LatestNext("roundb"); err != nil || next != "" {
+		t.Errorf("无后续应返回空串,得 %q err=%v", next, err)
+	}
+}
+
 func TestSaveReviewChooseInvalidSeq(t *testing.T) {
 	s := testStore(t)
 	mustCreate(t, s, "abc123")
 	mustAddVariant(t, s, "abc123", 1, "A", "html")
-	if err := s.SaveReview("abc123", "choose", 99, ""); !errors.Is(err, ErrInvalidVariant) {
+	if err := s.SaveReview("abc123", "choose", 99, "", false); !errors.Is(err, ErrInvalidVariant) {
 		t.Errorf("choose 不存在的 seq 应报 ErrInvalidVariant,得到 %v", err)
 	}
 	got, err := s.Get("abc123")
@@ -256,10 +411,10 @@ func TestSaveReviewDuplicateRejected(t *testing.T) {
 	s := testStore(t)
 	mustCreate(t, s, "abc123")
 	mustAddVariant(t, s, "abc123", 1, "A", "html")
-	if err := s.SaveReview("abc123", "approve", 0, "第一刀"); err != nil {
+	if err := s.SaveReview("abc123", "approve", 0, "第一刀", false); err != nil {
 		t.Fatalf("第一次裁决: %v", err)
 	}
-	if err := s.SaveReview("abc123", "choose", 1, "改判"); !errors.Is(err, ErrAlreadyReviewed) {
+	if err := s.SaveReview("abc123", "choose", 1, "改判", false); !errors.Is(err, ErrAlreadyReviewed) {
 		t.Errorf("已审再裁应报 ErrAlreadyReviewed,得到 %v", err)
 	}
 	got, err := s.Get("abc123") // 终态:第二次裁决不得留下痕迹
@@ -274,14 +429,14 @@ func TestSaveReviewDuplicateRejected(t *testing.T) {
 func TestSaveReviewInvalidDecision(t *testing.T) {
 	s := testStore(t)
 	mustCreate(t, s, "abc123")
-	if err := s.SaveReview("abc123", "maybe", 0, ""); !errors.Is(err, ErrInvalidDecision) {
+	if err := s.SaveReview("abc123", "maybe", 0, "", false); !errors.Is(err, ErrInvalidDecision) {
 		t.Errorf("无效 decision 应报 ErrInvalidDecision,得到 %v", err)
 	}
 }
 
 func TestSaveReviewNotFound(t *testing.T) {
 	s := testStore(t)
-	if err := s.SaveReview("zzzzzz", "approve", 0, ""); !errors.Is(err, ErrNotFound) {
+	if err := s.SaveReview("zzzzzz", "approve", 0, "", false); !errors.Is(err, ErrNotFound) {
 		t.Errorf("对不存在提交裁决应报 ErrNotFound,得到 %v", err)
 	}
 }
@@ -298,10 +453,10 @@ func TestListOrderAndFilter(t *testing.T) {
 	setCreatedAt(t, s, "p2", now-100)
 	setCreatedAt(t, s, "r1", now-300)
 	setCreatedAt(t, s, "r2", now-400)
-	if err := s.SaveReview("r1", "approve", 0, ""); err != nil {
+	if err := s.SaveReview("r1", "approve", 0, "", false); err != nil {
 		t.Fatalf("SaveReview(r1): %v", err)
 	}
-	if err := s.SaveReview("r2", "reject", 0, ""); err != nil {
+	if err := s.SaveReview("r2", "reject", 0, "", false); err != nil {
 		t.Fatalf("SaveReview(r2): %v", err)
 	}
 
@@ -388,12 +543,12 @@ func TestListProjectStatusAndLimitFilters(t *testing.T) {
 		{"bpnew1", "proj/b", "pending", now - 5},
 	}
 	for _, sd := range seed {
-		if err := s.CreateSubmission(sd.id, sd.id, "", sd.project, sd.project); err != nil {
+		if err := s.CreateSubmission(sd.id, sd.id, "", sd.project, sd.project, ""); err != nil {
 			t.Fatalf("CreateSubmission(%s): %v", sd.id, err)
 		}
 		setCreatedAt(t, s, sd.id, sd.created)
 		if sd.status == StatusReviewed {
-			if err := s.SaveReview(sd.id, DecisionApprove, 0, ""); err != nil {
+			if err := s.SaveReview(sd.id, DecisionApprove, 0, "", false); err != nil {
 				t.Fatalf("SaveReview(%s): %v", sd.id, err)
 			}
 		}
@@ -475,7 +630,7 @@ func TestDueFileCleanup(t *testing.T) {
 		mustAddVariant(t, s, sd.id, 1, "A", "html")
 		setCreatedAt(t, s, sd.id, sd.created)
 		if sd.review {
-			if err := s.SaveReview(sd.id, "approve", 0, ""); err != nil {
+			if err := s.SaveReview(sd.id, "approve", 0, "", false); err != nil {
 				t.Fatalf("SaveReview(%s): %v", sd.id, err)
 			}
 		}
@@ -515,11 +670,53 @@ func TestDueFileCleanup(t *testing.T) {
 	}
 }
 
+// TestDueFileCleanupKeepSeq 页面到期项带保留候选:approve(无 chosen_variant)
+// 视为 v1;choose 带选中序号;reject 无保留(0)。
+func TestDueFileCleanupKeepSeq(t *testing.T) {
+	s := testStore(t)
+	now := time.Now().Unix()
+	old := now - int64(15*day)
+
+	seeds := []struct {
+		id       string
+		decision string
+		chosen   int
+		wantKeep int
+	}{
+		{"appr01", "approve", 0, 1},
+		{"chos02", "choose", 2, 2},
+		{"rejt03", "reject", 0, 0},
+	}
+	for _, sd := range seeds {
+		mustCreate(t, s, sd.id)
+		mustAddVariant(t, s, sd.id, 1, "A", "html")
+		mustAddVariant(t, s, sd.id, 2, "B", "html")
+		setCreatedAt(t, s, sd.id, old)
+		if err := s.SaveReview(sd.id, sd.decision, sd.chosen, "批注", false); err != nil {
+			t.Fatalf("SaveReview(%s): %v", sd.id, err)
+		}
+	}
+
+	due, err := s.DueFileCleanup(now, 14)
+	if err != nil {
+		t.Fatalf("DueFileCleanup: %v", err)
+	}
+	got := map[string]int{}
+	for _, d := range due {
+		got[d.ID] = d.KeepSeq
+	}
+	for _, sd := range seeds {
+		if got[sd.id] != sd.wantKeep {
+			t.Errorf("%s KeepSeq = %d,想 %d", sd.id, got[sd.id], sd.wantKeep)
+		}
+	}
+}
+
 func TestMarkFilesDeleted(t *testing.T) {
 	s := testStore(t)
 	mustCreate(t, s, "abc123")
 	mustAddVariant(t, s, "abc123", 1, "A", "html")
-	if err := s.SaveReview("abc123", "approve", 0, ""); err != nil {
+	if err := s.SaveReview("abc123", "approve", 0, "", false); err != nil {
 		t.Fatalf("SaveReview: %v", err)
 	}
 	if err := s.MarkFilesDeleted("abc123"); err != nil {
@@ -551,7 +748,7 @@ func TestDueRecordCleanup(t *testing.T) {
 	}
 	setCreatedAt(t, s, "pAncient", now-365*day)
 	for _, id := range []string{"rOld", "rYoung", "rPinned"} {
-		if err := s.SaveReview(id, "approve", 0, ""); err != nil {
+		if err := s.SaveReview(id, "approve", 0, "", false); err != nil {
 			t.Fatalf("SaveReview(%s): %v", id, err)
 		}
 	}

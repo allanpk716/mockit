@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"mockit/internal/lifecycle"
+	"mockit/internal/netaddr"
 )
 
 func mustJSON(t *testing.T, v any) json.RawMessage {
@@ -78,19 +79,27 @@ func TestSubmitInlineHTMLPostsB64(t *testing.T) {
 	if string(dec) != html {
 		t.Fatalf("b64 解码 = %q, want %q", dec, html)
 	}
-	// 票 09:submit 返回 id + 审核 URL + 候选 URL;端口取实例锁实际端口,
-	// 主机名取 lock.base_host;内部环回地址不得出现。
+	// submit 返回 id + 全部审核地址(本机 + 局域网),端口取实例锁实际端口;
+	// 候选链接不再逐个列(审核页里就能进),候选只列标签。
 	detail := fmt.Sprintf("http://phone.test:%d/s/ab12cd", port)
-	for _, want := range []string{"ab12cd", "pending", "候选数=1", detail, detail + "/v1"} {
+	local := fmt.Sprintf("http://127.0.0.1:%d/s/ab12cd", port)
+	for _, want := range []string{
+		"ab12cd", "pending", "候选数=1",
+		"审核链接(任选一个能打开的):",
+		"  本机: " + local, "    在运行 mockit 的这台电脑上打开",
+		"  局域网: " + detail, "    手机或其他电脑,连同一个 Wi-Fi / 路由器",
+		s.submitLinkInstruction("ab12cd"),
+		"候选:", "  [1] 方案A",
+	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("成功文本缺 %q:\n%s", want, text)
 		}
 	}
+	if strings.Contains(text, detail+"/v1") {
+		t.Fatalf("成功文本不应再逐个列候选链接:\n%s", text)
+	}
 	if !strings.Contains(text, "来源项目: 当前项目") {
 		t.Fatalf("成功文本缺来源项目:\n%s", text)
-	}
-	if strings.Contains(text, "127.0.0.1") {
-		t.Fatalf("成功文本不得泄漏内部环回地址:\n%s", text)
 	}
 }
 
@@ -119,7 +128,6 @@ func TestSubmitPathVariantsKindMapping(t *testing.T) {
 	}
 
 	s, _, _ := newTestSrv(t, backend.URL)
-	port := backend.Listener.Addr().(*net.TCPAddr).Port
 	text, isErr := s.callTool(context.Background(), "mockit_submit", mustJSON(t, map[string]any{
 		"title": "多候选",
 		"variants": []map[string]any{
@@ -147,18 +155,17 @@ func TestSubmitPathVariantsKindMapping(t *testing.T) {
 			t.Fatalf("variant%d b64 解码不符: err=%v", i, err)
 		}
 	}
-	// 票 09:每个候选都应有按 seq 编号的候选链接。
-	for _, seq := range []int{1, 2, 3} {
-		want := fmt.Sprintf("http://phone.test:%d/s/zz99zz/v%d", port, seq)
+	// 候选只列序号与标签;不再 3×N 条候选链接淹没对话
+	for _, want := range []string{"候选:", "  [1] A", "  [2] B", "  [3] C"} {
 		if !strings.Contains(text, want) {
-			t.Fatalf("成功文本缺候选链接 %q:\n%s", want, text)
+			t.Fatalf("成功文本缺候选 %q:\n%s", want, text)
 		}
 	}
 	if !strings.Contains(text, "候选数=3") {
 		t.Fatalf("成功文本缺候选数:\n%s", text)
 	}
-	if strings.Contains(text, "127.0.0.1") {
-		t.Fatalf("成功文本不得泄漏内部环回地址:\n%s", text)
+	if strings.Contains(text, "/s/zz99zz/v1") {
+		t.Fatalf("成功文本不应再逐个列候选链接:\n%s", text)
 	}
 }
 
@@ -244,8 +251,15 @@ func TestGetReviewAndListAgainstFakeServe(t *testing.T) {
 			t.Fatalf("get_review 文本缺 %q:\n%s", want, text)
 		}
 	}
-	if want := fmt.Sprintf("审核链接: http://phone.test:%d/s/ab12cd", port); !strings.Contains(text, want) {
-		t.Fatalf("get_review 待审文本缺审核链接 %q:\n%s", want, text)
+	for _, want := range []string{
+		"审核链接(任选一个能打开的):",
+		fmt.Sprintf("  本机: http://127.0.0.1:%d/s/ab12cd", port),
+		fmt.Sprintf("  局域网: http://phone.test:%d/s/ab12cd", port),
+		getReviewLinkInstruction,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("get_review 待审文本缺 %q:\n%s", want, text)
+		}
 	}
 
 	text, isErr = s.callTool(context.Background(), "mockit_list", mustJSON(t, map[string]any{"status": "pending", "limit": 5}))
@@ -295,6 +309,8 @@ func TestGetReviewURLPolicy(t *testing.T) {
 		t.Fatalf("已审 get_review 不应附 URL:\n%s", text)
 	}
 
+	// lock.base_host 为空(旧探测歧义遗留)不影响新行为:
+	// 地址由 MCP 实时枚举,不再依赖 lock 里的单一 base_host
 	port := backend.Listener.Addr().(*net.TCPAddr).Port
 	s.ensure = func() (*lifecycle.Lock, error) {
 		return &lifecycle.Lock{Port: port, PID: os.Getpid(), Version: Version, Token: "t", BaseHost: ""}, nil
@@ -308,8 +324,8 @@ func TestGetReviewURLPolicy(t *testing.T) {
 			t.Fatalf("空 BaseHost 的 pending get_review 文本缺 %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "http") {
-		t.Fatalf("空 BaseHost 时不应附 URL:\n%s", text)
+	if want := fmt.Sprintf("  局域网: http://phone.test:%d/s/ef34gh", port); !strings.Contains(text, want) {
+		t.Fatalf("空 BaseHost 也应按实时枚举附全部地址,缺 %q:\n%s", want, text)
 	}
 }
 
@@ -514,8 +530,8 @@ func TestResolveViaEnsureHappyPath(t *testing.T) {
 	}
 }
 
-// F8:IPv6 字面量按 http://[address]:port 序列化(RFC 3986)。
-func TestSubmitIPv6BaseHostBracketed(t *testing.T) {
+// F8:IPv6 地址按 http://[address]:port 序列化(RFC 3986)。
+func TestSubmitIPv6AddressBracketed(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"id":"ab12cd","title":"t","status":"pending","variants":[{"seq":1,"label":"A","kind":"html"}]}`)
 	}))
@@ -523,8 +539,8 @@ func TestSubmitIPv6BaseHostBracketed(t *testing.T) {
 	port := backend.Listener.Addr().(*net.TCPAddr).Port
 
 	s, _, _ := newTestSrv(t, backend.URL)
-	s.ensure = func() (*lifecycle.Lock, error) {
-		return &lifecycle.Lock{Port: port, BaseHost: "fd00::1"}, nil
+	s.listAddresses = func(string, string) []netaddr.Address {
+		return []netaddr.Address{{Kind: netaddr.KindLAN, Host: "fd00::1"}}
 	}
 	text, isErr := s.callTool(context.Background(), "mockit_submit", mustJSON(t, map[string]any{
 		"title":    "t",
@@ -533,46 +549,54 @@ func TestSubmitIPv6BaseHostBracketed(t *testing.T) {
 	if isErr {
 		t.Fatalf("提交不应失败: %s", text)
 	}
-	detail := fmt.Sprintf("http://[fd00::1]:%d/s/ab12cd", port)
-	for _, want := range []string{detail, detail + "/v1"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("IPv6 URL 应带方括号, 缺 %q:\n%s", want, text)
-		}
+	if want := fmt.Sprintf("  局域网: http://[fd00::1]:%d/s/ab12cd", port); !strings.Contains(text, want) {
+		t.Fatalf("IPv6 URL 应带方括号, 缺 %q:\n%s", want, text)
 	}
 }
 
-// 基址不可定(lock.base_host 空=歧义/零命中且未配置):submit 返回明确错误,
-// 不发提交请求、不退化 127.0.0.1/机器名。
-func TestSubmitBaseHostUndeterminableErrors(t *testing.T) {
-	var posted bool
+// 旧“无法确定手机可达地址”分支已删除:枚举不到对外地址时仍有本机地址,
+// submit 照常成功并要求用户自行挑能打开的(至少本机一定能审)。
+func TestSubmitWithoutRemoteAddressStillSucceeds(t *testing.T) {
+	var posted int
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		posted = true
-		_, _ = io.WriteString(w, `{"id":"ab12cd","status":"pending","variants":[]}`)
+		posted++
+		_, _ = io.WriteString(w, `{"id":"ab12cd","status":"pending","variants":[{"seq":1,"label":"A","kind":"html"}]}`)
 	}))
 	defer backend.Close()
 	port := backend.Listener.Addr().(*net.TCPAddr).Port
 
 	s, _, _ := newTestSrv(t, backend.URL)
+	// base_host 留空(旧探测歧义形态)不再影响新 MCP;地址由 MCP 实时枚举
 	s.ensure = func() (*lifecycle.Lock, error) {
 		return &lifecycle.Lock{Port: port, BaseHost: ""}, nil
 	}
+	// 枚举只剩本机(模拟无 VPN、无局域网的机器)
+	s.listAddresses = func(string, string) []netaddr.Address {
+		return []netaddr.Address{{Kind: netaddr.KindLocal, Host: "127.0.0.1"}}
+	}
 	text, isErr := s.callTool(context.Background(), "mockit_submit", mustJSON(t, map[string]any{
-		"title":    "t",
+		"title":    "无对外地址",
 		"variants": []map[string]any{{"label": "A", "html": "<b/>"}},
 	}))
-	if !isErr {
-		t.Fatalf("基址不可定应报错, 得成功文本:\n%s", text)
+	if isErr {
+		t.Fatalf("只剩本机地址也应成功提交: %s", text)
 	}
-	for _, want := range []string{"无法确定手机可达地址", "external_url", "只填域名或 IP,不带端口"} {
+	if posted != 1 {
+		t.Fatalf("应发出提交请求(本机可审), posted=%d", posted)
+	}
+	for _, want := range []string{
+		"已提交:id=ab12cd",
+		"审核链接(任选一个能打开的):",
+		fmt.Sprintf("  本机: http://127.0.0.1:%d/s/ab12cd", port),
+		"    在运行 mockit 的这台电脑上打开",
+		"由用户挑能打开的",
+	} {
 		if !strings.Contains(text, want) {
-			t.Fatalf("错误文本缺 %q:\n%s", want, text)
+			t.Fatalf("文本缺 %q:\n%s", want, text)
 		}
 	}
-	if posted {
-		t.Fatal("基址不可定时不得发出提交请求(避免无人可审的孤儿提交)")
-	}
-	if strings.Contains(text, "http") || strings.Contains(text, "127.0.0.1") {
-		t.Fatalf("错误文本不得含 URL:\n%s", text)
+	if strings.Contains(text, "无法确定手机可达地址") {
+		t.Fatalf("不应再出现旧的失败文案:\n%s", text)
 	}
 }
 
@@ -661,5 +685,153 @@ func TestNewerServeHintAppendedOnce(t *testing.T) {
 	second := toolCallText(2)
 	if strings.Contains(second, "请完全退出并重启") {
 		t.Fatalf("提示每进程只应附一次,第二个结果不得再附:\n%s", second)
+	}
+}
+
+// ---- A/C:previous_id 透传与「下一步」输出 ----
+
+// TestSubmitPreviousIDPassThrough submit 的 previous_id 原样进 payload
+// (首轮不传则不带空串污染)。
+func TestSubmitPreviousIDPassThrough(t *testing.T) {
+	var gotBody map[string]any
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"ab12cd","status":"pending","variants":[{"seq":1,"label":"A","kind":"html"}]}`)
+	}))
+	defer backend.Close()
+
+	s, _, _ := newTestSrv(t, backend.URL)
+	text, isErr := s.callTool(context.Background(), "mockit_submit", mustJSON(t, map[string]any{
+		"title":       "第二轮",
+		"previous_id": "prv001",
+		"variants":    []map[string]any{{"label": "A", "html": "<p>x</p>"}},
+	}))
+	if isErr {
+		t.Fatalf("提交不应失败: %s", text)
+	}
+	if gotBody["previous_id"] != "prv001" {
+		t.Fatalf("payload previous_id = %v,想 prv001", gotBody["previous_id"])
+	}
+
+	// 不带 previous_id:payload 里也带空串(serve 侧按空=首轮处理)
+	_, isErr = s.callTool(context.Background(), "mockit_submit", mustJSON(t, map[string]any{
+		"title":    "首轮",
+		"variants": []map[string]any{{"label": "A", "html": "<p>x</p>"}},
+	}))
+	if isErr {
+		t.Fatal("首轮提交不应失败")
+	}
+	if v, ok := gotBody["previous_id"].(string); !ok || v != "" {
+		t.Fatalf("首轮 payload previous_id 应为空串,得 %v", gotBody["previous_id"])
+	}
+}
+
+// TestGetReviewNextSteps 每种已审裁决后跟一行「下一步」,让 agent 不可能
+// 误解动作;待审不加。
+func TestGetReviewNextSteps(t *testing.T) {
+	serve := func(body string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		}))
+	}
+
+	type tc struct {
+		name string
+		body string
+		want []string
+		bad  []string
+	}
+	tcs := []tc{
+		{
+			name: "approve 无批注",
+			body: `{"id":"ap0001","title":"t","status":"reviewed","decision":"approve","chosen_variant":null,"comment":"","variants":[{"seq":1,"label":"A","kind":"html"}]}`,
+			want: []string{"下一步: 按候选 1 实现"},
+			bad:  []string{"改完", "重新提交"},
+		},
+		{
+			name: "choose 带批注",
+			body: `{"id":"ch0002","title":"t","status":"reviewed","decision":"choose","chosen_variant":2,"comment":"顺手加个图标","variants":[{"seq":1,"label":"A","kind":"html"},{"seq":2,"label":"B","kind":"html"}]}`,
+			want: []string{"下一步: 按候选 2 实现;批注里的补充一并处理"},
+		},
+		{
+			name: "needs_changes",
+			body: `{"id":"nc0003","title":"t","status":"reviewed","decision":"choose","chosen_variant":2,"needs_changes":true,"comment":"手机端按钮太挤","variants":[{"seq":1,"label":"A","kind":"html"},{"seq":2,"label":"B","kind":"html"}]}`,
+			want: []string{
+				"裁决: 改后再审(方向定为候选 2·B)",
+				"下一步: 以候选 2 为基础按批注修改,改完用 mockit_submit 重新提交(previous_id 填 nc0003),先不要开始正式实现",
+			},
+			bad: []string{"按候选 2 实现"},
+		},
+		{
+			name: "approve + needs_changes",
+			body: `{"id":"nc0004","title":"t","status":"reviewed","decision":"approve","needs_changes":true,"comment":"改文案","variants":[{"seq":1,"label":"唯一","kind":"html"}]}`,
+			want: []string{
+				"裁决: 改后再审(方向定为候选 1·唯一)",
+				"下一步: 以候选 1 为基础按批注修改,改完用 mockit_submit 重新提交(previous_id 填 nc0004),先不要开始正式实现",
+			},
+		},
+		{
+			name: "reject",
+			body: `{"id":"rj0005","title":"t","status":"reviewed","decision":"reject","comment":"方向不对","variants":[{"seq":1,"label":"A","kind":"html"}]}`,
+			want: []string{"下一步: 按批注重做候选,重新提交(previous_id 填 rj0005)"},
+			bad:  []string{"按候选 1 实现"},
+		},
+		{
+			name: "待审不加",
+			body: `{"id":"pd0006","title":"t","status":"pending","decision":"","chosen_variant":null,"comment":"","variants":[{"seq":1,"label":"A","kind":"html"}]}`,
+			want: []string{"pending(待审)"},
+			bad:  []string{"下一步"},
+		},
+	}
+
+	for _, c := range tcs {
+		t.Run(c.name, func(t *testing.T) {
+			backend := serve(c.body)
+			defer backend.Close()
+			s, _, _ := newTestSrv(t, backend.URL)
+			text, isErr := s.callTool(context.Background(), "mockit_get_review", mustJSON(t, map[string]any{"id": "whatever"}))
+			if isErr {
+				t.Fatalf("get_review 不应失败: %s", text)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(text, want) {
+					t.Fatalf("文本缺 %q:\n%s", want, text)
+				}
+			}
+			for _, bad := range c.bad {
+				if strings.Contains(text, bad) {
+					t.Fatalf("文本不应含 %q:\n%s", bad, text)
+				}
+			}
+		})
+	}
+}
+
+// TestSubmitSchemaHasPreviousID 工具 schema 暴露 previous_id,agent 才能发现参数。
+func TestSubmitSchemaHasPreviousID(t *testing.T) {
+	var defs toolsListResult
+	b, err := json.Marshal(toolsListResult{Tools: toolDefs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &defs); err != nil {
+		t.Fatal(err)
+	}
+	var submit *toolDef
+	for i, d := range defs.Tools {
+		if d.Name == "mockit_submit" {
+			submit = &defs.Tools[i]
+			break
+		}
+	}
+	if submit == nil {
+		t.Fatal("工具清单缺 mockit_submit")
+	}
+	props, _ := submit.InputSchema["properties"].(map[string]any)
+	if _, ok := props["previous_id"]; !ok {
+		t.Fatalf("mockit_submit schema 缺 previous_id: %v", props)
 	}
 }

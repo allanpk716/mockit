@@ -4,6 +4,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +19,7 @@ import (
 
 	"mockit/internal/config"
 	"mockit/internal/lifecycle"
+	"mockit/internal/netaddr"
 )
 
 // newTestSrv 造一个注入了假后端的 server。backendURL 非空时注入 ensure,
@@ -34,11 +36,20 @@ func newTestSrv(t *testing.T, backendURL string) (*server, *bytes.Buffer, *bytes
 		ensure: func() (*lifecycle.Lock, error) {
 			return nil, errors.New("测试不应触达 ensure")
 		},
+		// 注入固定地址清单:不依赖真实网卡;phone.test 模拟局域网地址
+		listAddresses: func(externalURL, listenAddr string) []netaddr.Address {
+			return []netaddr.Address{
+				{Kind: netaddr.KindLocal, Host: "127.0.0.1"},
+				{Kind: netaddr.KindLAN, Host: "phone.test"},
+			}
+		},
 		httpc: &http.Client{Timeout: 5 * time.Second},
 		detectProject: func() (string, string) {
 			return "c:/work/proj-a", "proj-a"
 		},
-		notices: newNoticeBoard(),
+		currentExePath: func() (string, error) { return "/opt/mockit/mockit", nil },
+		waitSleep:      func(context.Context, time.Duration) error { return nil },
+		notices:        newNoticeBoard(),
 	}
 	if backendURL != "" {
 		_, portStr, err := net.SplitHostPort(strings.TrimPrefix(backendURL, "http://"))

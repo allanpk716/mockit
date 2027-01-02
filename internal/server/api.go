@@ -41,7 +41,10 @@ type Server struct {
 	// waiters 登记详情 API 长轮询等待者(票 09):裁决成功路径在进程内
 	// 唤醒,不轮询数据库。
 	waiters *reviewWaiters
-	mux     *http.ServeMux
+	// addrs 支撑「换设备打开」:/api/addresses 实时枚举候选地址,
+	// /api/qr 只对这些地址出二维码。见 addresses.go。
+	addrs *addressSettings
+	mux   *http.ServeMux
 }
 
 // newServer 构造 HTTP 面(不含端口绑定/lock/信号,那些属 Serve)。
@@ -57,13 +60,18 @@ func newServer(dataDir string, st *store.Store, token string, lg *log.Logger) *S
 		lg:      lg,
 		stop:    make(chan struct{}),
 		waiters: newReviewWaiters(),
+		addrs:   newAddressSettings(),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleListPage)
 	mux.HandleFunc("GET /s/{id}", s.handleDetailPage)
 	// 注:pattern wildcard 须占满整段,故壳页捕获整段 {v} 再校验形如 v数字
 	mux.HandleFunc("GET /s/{id}/{v}", s.handleVariantPage)
+	mux.HandleFunc("GET /assets/common.js", s.handleCommonJS)
 	mux.HandleFunc("GET /raw/{id}/{n}/{path...}", s.handleRaw)
+	mux.HandleFunc("GET /api/addresses", s.handleAddresses)
+	mux.HandleFunc("GET /api/qr", s.handleQR)
+	mux.HandleFunc("GET /assets/share.js", s.handleShareJS)
 	mux.HandleFunc("POST /api/submissions", s.handleSubmit)
 	mux.HandleFunc("GET /api/submissions", s.handleListAPI)
 	mux.HandleFunc("GET /api/submissions/{id}", s.handleDetailAPI)
@@ -160,6 +168,17 @@ func (s *Server) handleVariantPage(w http.ResponseWriter, r *http.Request) {
 	s.servePage(w, "variant.html")
 }
 
+// handleCommonJS 服务三页共用的内嵌脚本(同源相对路径,无外部依赖)。
+func (s *Server) handleCommonJS(w http.ResponseWriter, r *http.Request) {
+	b, err := webFiles.ReadFile("web/common.js")
+	if err != nil {
+		http.Error(w, "脚本缺失", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	_, _ = w.Write(b)
+}
+
 // ---- 静态文件 ----
 
 // handleRaw 服务候选目录内文件:严格防目录穿越(Join 清洗后必须仍在
@@ -207,7 +226,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, aerr.code, aerr.msg)
 		return
 	}
-	writeJSON(w, http.StatusCreated, subToJSON(sub, s.noteOf(sub)))
+	writeJSON(w, http.StatusCreated, s.subToJSON(sub))
 }
 
 func (s *Server) handleListAPI(w http.ResponseWriter, r *http.Request) {
@@ -228,7 +247,7 @@ func (s *Server) handleListAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]submissionJSON, 0, len(subs))
 	for _, sub := range subs {
-		out = append(out, subToJSON(sub, s.noteOf(sub)))
+		out = append(out, s.subToJSON(sub))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -260,14 +279,15 @@ func (s *Server) handleDetailAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, subToJSON(sub, s.noteOf(sub)))
+	writeJSON(w, http.StatusOK, s.buildDetailJSON(sub))
 }
 
 type reviewReq struct {
-	ID       string `json:"id"`
-	Decision string `json:"decision"` // approve | reject | choose
-	Variant  *int   `json:"variant"`  // choose 时必填(指针区分未携带与 0)
-	Comment  string `json:"comment"`
+	ID           string `json:"id"`
+	Decision     string `json:"decision"` // approve | reject | choose
+	Variant      *int   `json:"variant"`  // choose 时必填(指针区分未携带与 0)
+	NeedsChanges bool   `json:"needs_changes"`
+	Comment      string `json:"comment"`
 }
 
 // maxCommentRunes 批注上限 2000 字(按字符计,非字节);打回必须带非空批注。
@@ -300,6 +320,18 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 	// 已落库的空批注打回记录照常展示。批注去首尾空白后落库。
 	comment := strings.TrimSpace(req.Comment)
 	if cur.Status == store.StatusPending {
+		// 改后再审:方向已定(必须是 approve/choose,即带候选),批注说明
+		// 要改什么,故必填;reject 与它互斥(打回=没有方向,不该带此位)。
+		if req.NeedsChanges {
+			if req.Decision == store.DecisionReject {
+				writeErr(w, http.StatusBadRequest, "打回不能带 needs_changes;要改请用 approve/choose")
+				return
+			}
+			if comment == "" {
+				writeErr(w, http.StatusBadRequest, "改后再审必须写批注,说明要改什么")
+				return
+			}
+		}
 		if req.Decision == store.DecisionReject && comment == "" {
 			writeErr(w, http.StatusBadRequest, "打回必须写批注,说明哪里不行、往哪改")
 			return
@@ -309,7 +341,7 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.store.SaveReview(req.ID, req.Decision, chosen, comment); err != nil {
+	if err := s.store.SaveReview(req.ID, req.Decision, chosen, comment, req.NeedsChanges); err != nil {
 		writeErr(w, storeStatus(err), err.Error())
 		return
 	}
@@ -321,7 +353,7 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, storeStatus(err), err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, subToJSON(sub, s.noteOf(sub)))
+	writeJSON(w, http.StatusOK, s.subToJSON(sub))
 }
 
 type pinReq struct {
@@ -344,7 +376,7 @@ func (s *Server) handlePin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, storeStatus(err), err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, subToJSON(sub, s.noteOf(sub)))
+	writeJSON(w, http.StatusOK, s.subToJSON(sub))
 }
 
 // ---- 线上契约端点(lifecycle 票 01 定义;mcp 据此探测/关停) ----
@@ -369,7 +401,7 @@ type variantJSON struct {
 	Label   string `json:"label"`
 	Kind    string `json:"kind"`
 	Entry   string `json:"entry"`
-	Cleaned bool   `json:"cleaned"` // files_deleted 时候选带"页面已清理"标记
+	Cleaned bool   `json:"cleaned"` // files_deleted 且该候选目录已不在磁盘(选中的候选会留到记录到期)
 }
 
 type submissionJSON struct {
@@ -382,6 +414,8 @@ type submissionJSON struct {
 	Decision      string        `json:"decision"`
 	ChosenVariant int           `json:"chosen_variant"`
 	Comment       string        `json:"comment"`
+	PreviousID    string        `json:"previous_id"`
+	NeedsChanges  bool          `json:"needs_changes"`
 	CreatedAt     int64         `json:"created_at"`
 	ReviewedAt    int64         `json:"reviewed_at"`
 	Pinned        bool          `json:"pinned"`
@@ -389,17 +423,43 @@ type submissionJSON struct {
 	Variants      []variantJSON `json:"variants"`
 }
 
-func subToJSON(sub *store.Submission, note string) submissionJSON {
+// detailJSON 详情 API 的外层:在通用提交形状上加多轮关联信息。
+// previous 只带一层(再往前沿 previous_id 逐条看);round 沿链往回数,
+// 首轮为 1,最多追 50 层防环;next_id 为最新一条后续提交。
+type detailJSON struct {
+	submissionJSON
+	Previous *previousJSON `json:"previous,omitempty"`
+	Round    int           `json:"round"`
+	NextID   string        `json:"next_id,omitempty"`
+}
+
+type previousJSON struct {
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Decision      string `json:"decision"`
+	ChosenVariant int    `json:"chosen_variant"`
+	ChosenLabel   string `json:"chosen_label"`
+	NeedsChanges  bool   `json:"needs_changes"`
+	Comment       string `json:"comment"`
+}
+
+// maxRoundDepth 沿 previous_id 回溯的最大层数:正常链远短于此;环或超长
+// 链在此截断,round 停在一个有限值,查询不会跑飞。
+const maxRoundDepth = 50
+
+func (s *Server) subToJSON(sub *store.Submission) submissionJSON {
 	out := submissionJSON{
 		ID:            sub.ID,
 		Title:         sub.Title,
-		Note:          note,
+		Note:          s.noteOf(sub),
 		ProjectKey:    sub.ProjectKey,
 		ProjectName:   sub.ProjectName,
 		Status:        sub.Status,
 		Decision:      sub.Decision,
 		ChosenVariant: sub.ChosenVariant,
 		Comment:       sub.Comment,
+		PreviousID:    sub.PreviousID,
+		NeedsChanges:  sub.NeedsChanges,
 		CreatedAt:     sub.CreatedAt,
 		ReviewedAt:    sub.ReviewedAt,
 		Pinned:        sub.Pinned,
@@ -408,14 +468,78 @@ func subToJSON(sub *store.Submission, note string) submissionJSON {
 	}
 	for _, v := range sub.Variants {
 		out.Variants = append(out.Variants, variantJSON{
-			Seq:     v.Seq,
-			Label:   v.Label,
-			Kind:    v.Kind,
-			Entry:   v.Entry,
-			Cleaned: sub.FilesDeleted,
+			Seq:   v.Seq,
+			Label: v.Label,
+			Kind:  v.Kind,
+			Entry: v.Entry,
+			// cleaned 判定按候选目录实际是否在磁盘:页面清理已执行时,
+			// 保留的选中候选仍可"进入",其余显示"页面已清理"。
+			Cleaned: sub.FilesDeleted && !s.variantDirExists(sub.ID, v.Seq),
 		})
 	}
 	return out
+}
+
+// variantDirExists 判断候选目录是否仍在磁盘上(不区分清理语义,只看事实)。
+func (s *Server) variantDirExists(id string, seq int) bool {
+	if !validID(id) || seq < 1 {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(s.dataDir, id, "v"+strconv.Itoa(seq)))
+	return err == nil
+}
+
+// buildDetailJSON 组装详情形状(含 previous/round/next_id)。
+func (s *Server) buildDetailJSON(sub *store.Submission) detailJSON {
+	out := detailJSON{submissionJSON: s.subToJSON(sub), Round: 1}
+	// round:沿 previous_id 回数;上一轮记录已被清理时链断,数到断处为止,
+	// 不报错(详情页照常展示,只是看不到更早的轮次)。
+	cursor := sub
+	for i := 0; i < maxRoundDepth && cursor.PreviousID != ""; i++ {
+		prev, err := s.store.Get(cursor.PreviousID)
+		if err != nil {
+			// 上一轮记录被清理(ErrNotFound)或查询失败都按断链处理:
+			// 详情是主信息,不为关联信息整页报错。
+			break
+		}
+		cursor = prev
+		out.Round++
+	}
+	if sub.PreviousID != "" {
+		if prev, err := s.store.Get(sub.PreviousID); err == nil {
+			out.Previous = &previousJSON{
+				ID:            prev.ID,
+				Title:         prev.Title,
+				Decision:      prev.Decision,
+				ChosenVariant: prev.ChosenVariant,
+				ChosenLabel:   chosenLabel(prev),
+				NeedsChanges:  prev.NeedsChanges,
+				Comment:       prev.Comment,
+			}
+		}
+	}
+	if next, err := s.store.LatestNext(sub.ID); err == nil && next != "" {
+		out.NextID = next
+	}
+	return out
+}
+
+// chosenLabel 选中候选的标签:choose 取 chosen_variant;approve 视为唯一
+// 候选 seq=1;reject/未裁决返回空。
+func chosenLabel(sub *store.Submission) string {
+	seq := sub.ChosenVariant
+	if sub.Decision == store.DecisionApprove {
+		seq = 1
+	}
+	if seq < 1 {
+		return ""
+	}
+	for _, v := range sub.Variants {
+		if v.Seq == seq {
+			return v.Label
+		}
+	}
+	return ""
 }
 
 // ---- 小工具 ----

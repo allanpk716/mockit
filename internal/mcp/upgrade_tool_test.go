@@ -236,7 +236,7 @@ func TestUpgradeToolPerformsUpgrade(t *testing.T) {
 		"二进制:", fx.exe,
 		"技能:", upgrade.SkillPath(fx.skills),
 		"MCP 配置:正常",
-		"请完全退出并重启 Claude Code",
+		"请完全退出并重启 AI 助手",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("升级报告缺 %q:\n%s", want, text)

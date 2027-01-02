@@ -27,10 +27,10 @@ func TestStartCleanupScansAndStops(t *testing.T) {
 	}
 	defer st.Close()
 
-	if err := st.CreateSubmission("oldwire", "待清接线", "", "", ""); err != nil {
+	if err := st.CreateSubmission("oldwir", "待清接线", "", "", "", ""); err != nil {
 		t.Fatalf("CreateSubmission: %v", err)
 	}
-	subDir := filepath.Join(dataDir, "oldwire", "v1")
+	subDir := filepath.Join(dataDir, "oldwir", "v1")
 	if err := os.MkdirAll(subDir, 0o755); err != nil {
 		t.Fatalf("铺目录: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestStartCleanupScansAndStops(t *testing.T) {
 		t.Fatalf("打开库: %v", err)
 	}
 	if _, err := db.Exec(`UPDATE submissions SET created_at = ? WHERE id = ?`,
-		time.Now().Add(-30*24*time.Hour).Unix(), "oldwire"); err != nil {
+		time.Now().Add(-30*24*time.Hour).Unix(), "oldwir"); err != nil {
 		t.Fatalf("回改 created_at: %v", err)
 	}
 	_ = db.Close()
@@ -59,7 +59,7 @@ func TestStartCleanupScansAndStops(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		_, err := st.Get("oldwire")
+		_, err := st.Get("oldwir")
 		if errors.Is(err, store.ErrNotFound) {
 			break // 已被清理
 		}
@@ -71,7 +71,7 @@ func TestStartCleanupScansAndStops(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, "oldwire")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dataDir, "oldwir")); !os.IsNotExist(err) {
 		t.Error("目录应随整条删一并清掉")
 	}
 

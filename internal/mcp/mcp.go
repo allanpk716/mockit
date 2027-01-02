@@ -21,11 +21,12 @@ import (
 
 	"mockit/internal/config"
 	"mockit/internal/lifecycle"
+	"mockit/internal/netaddr"
 	"mockit/internal/upgrade"
 )
 
 // Version 与 main 包的 Version 常量保持同步(main 不可导入,此处复制;改动需两处同改)。
-const Version = "0.4.0"
+const Version = "0.5.0"
 
 // defaultProtocolVersion 是客户端 initialize 未携带 protocolVersion 时的回显缺省值。
 const defaultProtocolVersion = "2024-11-05"
@@ -48,13 +49,28 @@ type server struct {
 	// lock.base_host+端口拼对外 URL(票 09/D16)。
 	ensure func() (*lifecycle.Lock, error)
 
+	// listAddresses 实时枚举本机候选地址(本机/局域网/虚拟局域网/固定地址);
+	// 生产为 netaddr.List,测试注入。与 serve 同机,换 Wi-Fi 后每次调用都是新值。
+	listAddresses func(externalURL, listenAddr string) []netaddr.Address
+
 	httpc *http.Client
 
 	// 来源项目身份:按 MCP 进程 cwd 所在 git 工作区根计算,每进程一次。
 	// 测试可直接注入 detectProject;nil 时按空项目处理。
 	detectProject func() (key, name string)
-	projectValue  projectInfo
-	projectOnce   sync.Once
+
+	// currentExePath 给转告命令渲染当前二进制的绝对路径;测试注入,
+	// 缺省 upgrade.CurrentExePath。
+	currentExePath func() (string, error)
+
+	// noWakeup:客户端不会在后台命令结束时唤醒 agent(Codex)。
+	noWakeup bool
+
+	// waitSleep 是 CLI wait 重试间隔的注入点;缺省 context 感知 sleep。
+	waitSleep func(ctx context.Context, d time.Duration) error
+
+	projectValue projectInfo
+	projectOnce  sync.Once
 
 	// notices 每进程一次的附加提示(票 13/ADR 0001):工具结果末尾追加,
 	// 每类(kind)每进程至多附一次;#11 的新版提醒复用此机制。
@@ -107,13 +123,29 @@ func Run(cfg *config.Config) int {
 		ensure: func() (*lifecycle.Lock, error) {
 			return ensureServer(cfg, defaultSpawnServe)
 		},
-		httpc:         &http.Client{Timeout: 60 * time.Second},
-		detectProject: detectProject,
-		notices:       newNoticeBoard(),
-		updeps:        prodUpgradeDeps(cfg),
+		listAddresses:  netaddr.List,
+		httpc:          &http.Client{Timeout: 60 * time.Second},
+		detectProject:  detectProject,
+		currentExePath: upgrade.CurrentExePath,
+		waitSleep:      waitContextSleep,
+		notices:        newNoticeBoard(),
+		updeps:         prodUpgradeDeps(cfg),
 	}
 	s.logf("mockit mcp %s 就绪(dataDir=%q)", Version, cfg.DataDir)
-	return s.loop(os.Stdin)
+	// 电脑重启后 serve 不在,之前的审核链接会一直打不开:启动时后台查一把
+	// 待审,有就拉起 serve;不阻塞握手(详见 pending.go)。会话极短时
+	// (stdin 立即关闭)也给它一点收尾时间,把拉起动作发出去。
+	restoreDone := make(chan struct{})
+	go func() {
+		defer close(restoreDone)
+		s.restorePendingServe()
+	}()
+	code := s.loop(os.Stdin)
+	select {
+	case <-restoreDone:
+	case <-time.After(restoreExitWait):
+	}
+	return code
 }
 
 // rpcRequest 是行分隔 JSON-RPC 请求信封;ID 缺失即为通知。
@@ -185,6 +217,7 @@ func (s *server) handleLine(line string) {
 	}
 	switch req.Method {
 	case "initialize":
+		s.noWakeup = clientLacksWakeup(req.Params)
 		s.reply(req.ID, s.initializeResult(req.Params), nil)
 	case "ping":
 		s.reply(req.ID, struct{}{}, nil)

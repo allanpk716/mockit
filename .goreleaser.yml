@@ -12,8 +12,6 @@ builds:
     ignore:
       - goos: windows
         goarch: arm64
-      - goos: linux
-        goarch: arm64
     flags:
       - -trimpath
 
@@ -30,3 +28,5 @@ release:
     - glob: ./INSTALL.md
     - glob: ./AGENT-GUIDE.md
     - glob: ./skills/mockit/SKILL.md
+    - glob: ./scripts/install.sh
+    - glob: ./scripts/install.ps1

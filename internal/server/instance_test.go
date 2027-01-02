@@ -293,8 +293,12 @@ func TestServeOExclConflictRetriesAfterVanish(t *testing.T) {
 	}
 	ch := serveCode(cfg)
 	lk := waitLock(t, dataDir, 10*time.Second)
-	if lk.Token == "ghost" {
-		t.Fatal("应重试建新锁而非沿用幽灵记录")
+	// 轮询可能恰好读到 Release 之前的幽灵记录(Windows CI 上见过),等新锁落盘
+	for end := time.Now().Add(10 * time.Second); lk.Token == "ghost"; lk = waitLock(t, dataDir, 10*time.Second) {
+		if time.Now().After(end) {
+			t.Fatal("应重试建新锁而非沿用幽灵记录")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	if code := shutdownReq(t, lk.Port, lk.Token); code != http.StatusOK {
 		t.Fatalf("shutdown 失败: %d", code)

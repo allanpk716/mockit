@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"time"
 
 	"mockit/internal/store"
+
+	_ "modernc.org/sqlite" // 直连 mockit.db 造环(测试注入)
 )
 
 // ---- 测试脚手架 ----
@@ -118,6 +121,7 @@ type submitIn struct {
 	Note        string      `json:"note"`
 	ProjectKey  string      `json:"project_key"`
 	ProjectName string      `json:"project_name"`
+	PreviousID  string      `json:"previous_id"`
 	Variants    []variantIn `json:"variants"`
 }
 
@@ -138,6 +142,8 @@ type detailOut struct {
 	Status        string       `json:"status"`
 	Decision      string       `json:"decision"`
 	ChosenVariant int          `json:"chosen_variant"`
+	PreviousID    string       `json:"previous_id"`
+	NeedsChanges  bool         `json:"needs_changes"`
 	Comment       string       `json:"comment"`
 	CreatedAt     int64        `json:"created_at"`
 	ReviewedAt    int64        `json:"reviewed_at"`
@@ -147,10 +153,11 @@ type detailOut struct {
 }
 
 type reviewIn struct {
-	ID       string `json:"id"`
-	Decision string `json:"decision"`
-	Variant  *int   `json:"variant"`
-	Comment  string `json:"comment"`
+	ID           string `json:"id"`
+	Decision     string `json:"decision"`
+	Variant      *int   `json:"variant"`
+	NeedsChanges bool   `json:"needs_changes"`
+	Comment      string `json:"comment"`
 }
 
 type pinIn struct {
@@ -828,7 +835,7 @@ func TestDetailAndInputErrors(t *testing.T) {
 }
 
 func TestFilesDeletedCleaned(t *testing.T) {
-	ts, s, _ := newTestServer(t)
+	ts, s, dataDir := newTestServer(t)
 	id := mustSubmit(t, ts, htmlVariant("A", "a"), htmlVariant("B", "b"))
 
 	if err := s.store.MarkFilesDeleted(id); err != nil {
@@ -840,8 +847,29 @@ func TestFilesDeletedCleaned(t *testing.T) {
 		t.Fatal("files_deleted 应 true")
 	}
 	for _, v := range d.Variants {
+		if v.Cleaned {
+			t.Fatalf("候选 %d 目录仍在磁盘,不应标 cleaned", v.Seq)
+		}
+	}
+	// 模拟页面清理:删掉 v1、保留 v2(如 choose 2 的保留语义)
+	if err := os.RemoveAll(filepath.Join(dataDir, id, "v1")); err != nil {
+		t.Fatalf("删 v1: %v", err)
+	}
+	decodeJSON(t, get(t, ts, "/api/submissions/"+id), &d)
+	if !d.Variants[0].Cleaned {
+		t.Error("目录已不在磁盘的候选应标 cleaned")
+	}
+	if d.Variants[1].Cleaned {
+		t.Error("目录仍在磁盘的候选不应标 cleaned")
+	}
+	// 历史全删形态(旧版整目录清):所有候选都显示已清理
+	if err := os.RemoveAll(filepath.Join(dataDir, id)); err != nil {
+		t.Fatalf("删整目录: %v", err)
+	}
+	decodeJSON(t, get(t, ts, "/api/submissions/"+id), &d)
+	for _, v := range d.Variants {
 		if !v.Cleaned {
-			t.Fatalf("候选 %d 应带 cleaned 标记", v.Seq)
+			t.Fatalf("历史整目录清后候选 %d 应显示已清理", v.Seq)
 		}
 	}
 }
@@ -937,4 +965,305 @@ func TestReviewCommentTrimThenCount(t *testing.T) {
 		t.Fatalf("去空白后 2001 字仍应 400,得 %d: %s", resp.StatusCode, drain(t, resp))
 	}
 	drain(t, resp)
+}
+
+// ---- A:改后再审(needs_changes)----
+
+// TestReviewNeedsChangesRules needs_changes 只允许挂在 approve/choose 上,
+// 批注去空白后必填;输出 JSON 带同名字段。
+func TestReviewNeedsChangesRules(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	// choose + needs_changes + 批注 → 200,decision 仍是 choose
+	idC := mustSubmit(t, ts, htmlVariant("A", "a"), htmlVariant("B", "b"))
+	two := 2
+	resp := postJSON(t, ts, "/api/review", reviewIn{
+		ID: idC, Decision: store.DecisionChoose, Variant: &two,
+		NeedsChanges: true, Comment: "  手机端按钮太挤,改完再看一次  ",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("choose+needs_changes 应 200,得 %d: %s", resp.StatusCode, drain(t, resp))
+	}
+	var d detailOut
+	decodeJSON(t, resp, &d)
+	if !d.NeedsChanges || d.Decision != store.DecisionChoose || d.ChosenVariant != 2 {
+		t.Fatalf("needs_changes 形状错: %+v", d)
+	}
+	if d.Comment != "手机端按钮太挤,改完再看一次" {
+		t.Fatalf("批注应去空白落库,得 %q", d.Comment)
+	}
+	// 详情 API 同样带位
+	decodeJSON(t, get(t, ts, "/api/submissions/"+idC), &d)
+	if !d.NeedsChanges {
+		t.Fatal("详情 API 应带 needs_changes=true")
+	}
+
+	// approve + needs_changes(单候选)→ 200
+	idA := mustSubmit(t, ts, htmlVariant("A", "a"))
+	resp = postJSON(t, ts, "/api/review", reviewIn{
+		ID: idA, Decision: store.DecisionApprove, NeedsChanges: true, Comment: "改下文案",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("approve+needs_changes 应 200,得 %d: %s", resp.StatusCode, drain(t, resp))
+	}
+	decodeJSON(t, resp, &d)
+	if !d.NeedsChanges || d.Decision != store.DecisionApprove {
+		t.Fatalf("approve needs_changes 形状错: %+v", d)
+	}
+
+	// reject + needs_changes → 400(打回=没有方向)
+	idR := mustSubmit(t, ts, htmlVariant("A", "a"))
+	resp = postJSON(t, ts, "/api/review", reviewIn{
+		ID: idR, Decision: store.DecisionReject, NeedsChanges: true, Comment: "不行",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("reject+needs_changes 应 400,得 %d", resp.StatusCode)
+	}
+	var e map[string]string
+	decodeJSON(t, resp, &e)
+	if !strings.Contains(e["error"], "needs_changes") {
+		t.Fatalf("reject+needs_changes 错误应点明字段,得 %q", e["error"])
+	}
+
+	// 空批注 / 纯空白批注 → 400,固定文案
+	for name, comment := range map[string]string{"空批注": "", "纯空白批注": " \n\t "} {
+		id := mustSubmit(t, ts, htmlVariant("A", "a"))
+		resp = postJSON(t, ts, "/api/review", reviewIn{
+			ID: id, Decision: store.DecisionApprove, NeedsChanges: true, Comment: comment,
+		})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("needs_changes %s 应 400,得 %d", name, resp.StatusCode)
+		}
+		decodeJSON(t, resp, &e)
+		if want := "改后再审必须写批注,说明要改什么"; e["error"] != want {
+			t.Fatalf("needs_changes %s 错误文案 = %q,想 %q", name, e["error"], want)
+		}
+		// 被拒后仍是待审,可补批注重裁
+		decodeJSON(t, get(t, ts, "/api/submissions/"+id), &d)
+		if d.Status != store.StatusPending {
+			t.Fatalf("被拒后应仍待审,得 %q", d.Status)
+		}
+	}
+
+	// 409 优先:已审终态重复裁决,即便 needs_changes 组合非法也先报 409
+	idD := mustSubmit(t, ts, htmlVariant("A", "a"))
+	resp = postJSON(t, ts, "/api/review", reviewIn{ID: idD, Decision: store.DecisionApprove, Comment: "可以"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("先裁决应 200,得 %d", resp.StatusCode)
+	}
+	drain(t, resp)
+	resp = postJSON(t, ts, "/api/review", reviewIn{
+		ID: idD, Decision: store.DecisionReject, NeedsChanges: true, Comment: "",
+	})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("已审终态应 409 优先,得 %d", resp.StatusCode)
+	}
+	drain(t, resp)
+}
+
+// ---- C:多轮关联(previous_id / round / next_id)----
+
+type previousOut struct {
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Decision      string `json:"decision"`
+	ChosenVariant int    `json:"chosen_variant"`
+	ChosenLabel   string `json:"chosen_label"`
+	NeedsChanges  bool   `json:"needs_changes"`
+	Comment       string `json:"comment"`
+}
+
+type detailChainOut struct {
+	detailOut
+	Previous *previousOut `json:"previous"`
+	Round    int          `json:"round"`
+	NextID   string       `json:"next_id"`
+}
+
+// TestSubmitPreviousIDRules previous_id 格式合法且存在才收;不存在/非法同
+// 一句 400;来源项目不同、上一轮仍待审都不拦。
+func TestSubmitPreviousIDRules(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	id1 := mustSubmit(t, ts, htmlVariant("A", "a"))
+
+	// 合法:挂上一轮,响应与详情都带 previous_id
+	in := submitIn{Title: "第二轮", Variants: []variantIn{htmlVariant("A2", "a2")}, PreviousID: id1}
+	resp := postJSON(t, ts, "/api/submissions", in)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("带 previous_id 提交应 201,得 %d: %s", resp.StatusCode, drain(t, resp))
+	}
+	var d detailOut
+	decodeJSON(t, resp, &d)
+	if d.PreviousID != id1 {
+		t.Fatalf("响应应带 previous_id,得 %q", d.PreviousID)
+	}
+
+	// 不存在 → 400 固定文案
+	in.PreviousID = "zzzzzz"
+	resp = postJSON(t, ts, "/api/submissions", in)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("previous_id 不存在应 400,得 %d", resp.StatusCode)
+	}
+	var e map[string]string
+	decodeJSON(t, resp, &e)
+	if want := "previous_id 对应的提交不存在"; e["error"] != want {
+		t.Fatalf("错误文案 = %q,想 %q", e["error"], want)
+	}
+
+	// 格式非法 → 同一句 400(不区分两态,避免泄漏探测面)
+	for _, bad := range []string{"BAD_ID", "abc12", "abc1234", "../etc"} {
+		in.PreviousID = bad
+		resp = postJSON(t, ts, "/api/submissions", in)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("非法 previous_id %q 应 400,得 %d", bad, resp.StatusCode)
+		}
+		decodeJSON(t, resp, &e)
+		if want := "previous_id 对应的提交不存在"; e["error"] != want {
+			t.Fatalf("非法 %q 文案 = %q,想 %q", bad, e["error"], want)
+		}
+	}
+
+	// 跨项目允许 + 上一轮仍待审允许(不改上一轮状态)
+	in.PreviousID = id1
+	in.ProjectKey = "proj/other"
+	in.ProjectName = "别的项目"
+	resp = postJSON(t, ts, "/api/submissions", in)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("跨项目挂上一轮应 201,得 %d: %s", resp.StatusCode, drain(t, resp))
+	}
+	drain(t, resp)
+	var first detailOut
+	decodeJSON(t, get(t, ts, "/api/submissions/"+id1), &first)
+	if first.Status != store.StatusPending {
+		t.Fatalf("上一轮应保持待审,得 %q", first.Status)
+	}
+}
+
+// mustSubmitPrev 提交并挂上一轮 id,返回新提交 id。
+func mustSubmitPrev(t *testing.T, ts *httptest.Server, previousID string, variants ...variantIn) string {
+	t.Helper()
+	in := submitIn{Title: "测试提交", Variants: variants, PreviousID: previousID}
+	resp := postJSON(t, ts, "/api/submissions", in)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("提交(带 previous)应 201,得 %d: %s", resp.StatusCode, drain(t, resp))
+	}
+	var d detailOut
+	decodeJSON(t, resp, &d)
+	return d.ID
+}
+
+// TestDetailRoundAndNext 三轮链:round 沿 previous_id 回数;next_id 取
+// 最新后续;previous 只带一层。
+func TestDetailRoundAndNext(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	id1 := mustSubmit(t, ts, htmlVariant("A", "a"), htmlVariant("B", "b"))
+	two := 2
+	if resp := postJSON(t, ts, "/api/review", reviewIn{
+		ID: id1, Decision: store.DecisionChoose, Variant: &two,
+		NeedsChanges: true, Comment: "手机端太挤",
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("第一轮裁决应 200,得 %d", resp.StatusCode)
+	} else {
+		drain(t, resp)
+	}
+
+	id2 := mustSubmitPrev(t, ts, id1, htmlVariant("A2", "a2"))
+	id3 := mustSubmitPrev(t, ts, id2, htmlVariant("A3", "a3"))
+
+	// 第三轮:round=3,previous=第二轮(只一层),无后续
+	var d3 detailChainOut
+	decodeJSON(t, get(t, ts, "/api/submissions/"+id3), &d3)
+	if d3.Round != 3 {
+		t.Fatalf("第三轮 round = %d,想 3", d3.Round)
+	}
+	if d3.Previous == nil || d3.Previous.ID != id2 {
+		t.Fatalf("第三轮 previous 应为第二轮,得 %+v", d3.Previous)
+	}
+	if d3.Previous.NeedsChanges || d3.Previous.Decision != "" {
+		// 第二轮尚待审:previous 简要里 decision 为空、needs_changes false
+		t.Fatalf("待审 previous 形状错: %+v", d3.Previous)
+	}
+	if d3.NextID != "" {
+		t.Fatalf("第三轮不应有后续,得 %q", d3.NextID)
+	}
+
+	// 第二轮:round=2,previous=第一轮(已审,带裁决与批注),next=第三轮
+	var d2 detailChainOut
+	decodeJSON(t, get(t, ts, "/api/submissions/"+id2), &d2)
+	if d2.Round != 2 || d2.Previous == nil || d2.Previous.ID != id1 {
+		t.Fatalf("第二轮链错: round=%d previous=%+v", d2.Round, d2.Previous)
+	}
+	if d2.Previous.Decision != store.DecisionChoose || d2.Previous.ChosenVariant != 2 {
+		t.Fatalf("第一轮 previous 裁决错: %+v", d2.Previous)
+	}
+	if d2.Previous.ChosenLabel != "B" {
+		t.Fatalf("第一轮 previous 选中标签 = %q,想 B", d2.Previous.ChosenLabel)
+	}
+	if !d2.Previous.NeedsChanges || d2.Previous.Comment != "手机端太挤" {
+		t.Fatalf("第一轮 previous 批注错: %+v", d2.Previous)
+	}
+	if d2.NextID != id3 {
+		t.Fatalf("第二轮 next_id = %q,想 %q", d2.NextID, id3)
+	}
+
+	// 首轮:round=1,无 previous,next=直接后续(第二轮)
+	var d1 detailChainOut
+	decodeJSON(t, get(t, ts, "/api/submissions/"+id1), &d1)
+	if d1.Round != 1 || d1.Previous != nil || d1.NextID != id2 {
+		t.Fatalf("首轮链错: round=%d previous=%v next=%q(想 %s)", d1.Round, d1.Previous, d1.NextID, id2)
+	}
+
+	// 分叉:两条直接后续都指向首轮,取最新创建的一条
+	id4 := mustSubmitPrev(t, ts, id1, htmlVariant("A4", "a4"))
+	decodeJSON(t, get(t, ts, "/api/submissions/"+id1), &d1)
+	if d1.NextID != id4 {
+		t.Fatalf("分叉后 next_id 应取最新,得 %q,想 %q", d1.NextID, id4)
+	}
+}
+
+// TestDetailPreviousCleaned 上一轮记录已被清理:previous 为空、round 数到
+// 断链为止,详情不报错。
+func TestDetailPreviousCleaned(t *testing.T) {
+	ts, s, _ := newTestServer(t)
+	id1 := mustSubmit(t, ts, htmlVariant("A", "a"))
+	id2 := mustSubmitPrev(t, ts, id1, htmlVariant("A2", "a2"))
+
+	if err := s.store.DeleteRecord(id1); err != nil {
+		t.Fatalf("DeleteRecord(id1): %v", err)
+	}
+	var d detailChainOut
+	decodeJSON(t, get(t, ts, "/api/submissions/"+id2), &d)
+	if d.Previous != nil {
+		t.Fatalf("上一轮被清理后 previous 应为空,得 %+v", d.Previous)
+	}
+	if d.Round != 1 {
+		t.Fatalf("链断后 round 应数到断处(1),得 %d", d.Round)
+	}
+}
+
+// TestDetailRoundCycleGuard 环链(脏数据直改库构造)最多追 50 层,
+// round 停在有限值,请求不跑飞。
+func TestDetailRoundCycleGuard(t *testing.T) {
+	ts, s, dataDir := newTestServer(t)
+	id1 := mustSubmit(t, ts, htmlVariant("A", "a"))
+	id2 := mustSubmitPrev(t, ts, id1, htmlVariant("A2", "a2"))
+
+	// 直改库把第一轮也指向第二轮,造出 A↔B 环
+	db, err := sql.Open("sqlite", filepath.Join(dataDir, "mockit.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE submissions SET previous_id = ? WHERE id = ?`, id2, id1); err != nil {
+		t.Fatalf("造环: %v", err)
+	}
+	_ = db.Close()
+	// store 有连接池缓存,重开一条直读详情 API 即可(handler 每请求现查)
+	var d detailChainOut
+	decodeJSON(t, get(t, ts, "/api/submissions/"+id1), &d)
+	if d.Round != 51 { // 首轮 1 + 最多追 50 层
+		t.Fatalf("环链 round = %d,想 51(截断)", d.Round)
+	}
+	_ = s
 }

@@ -1,15 +1,20 @@
 package cleanup
 
 import (
+	"database/sql"
 	"errors"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
 	"mockit/internal/store"
+
+	_ "modernc.org/sqlite" // 直连 mockit.db 插坏 id 记录(绕过 CreateSubmission)
 )
 
 // day 一天的秒数(与 store 测试同款常量)。
@@ -27,7 +32,7 @@ func testStore(t *testing.T) *store.Store {
 
 func mustCreate(t *testing.T, s *store.Store, id string) {
 	t.Helper()
-	if err := s.CreateSubmission(id, "标题 "+id, "", "", ""); err != nil {
+	if err := s.CreateSubmission(id, "标题 "+id, "", "", "", ""); err != nil {
 		t.Fatalf("CreateSubmission(%s): %v", id, err)
 	}
 }
@@ -117,9 +122,9 @@ func futureClock(base time.Time, days int) func() time.Time {
 func TestRunOncePendingExpiredWholeDelete(t *testing.T) {
 	s := testStore(t)
 	dataDir := t.TempDir()
-	mustCreate(t, s, "oldpend")
-	mustAddVariant(t, s, "oldpend", 1)
-	makePageFiles(t, dataDir, "oldpend")
+	mustCreate(t, s, "oldpen")
+	mustAddVariant(t, s, "oldpen", 1)
+	makePageFiles(t, dataDir, "oldpen")
 
 	base := time.Now()
 	cleaned := runOnce(s, dataDir, 14, 90, base.Add(30*24*time.Hour), discardLogger())
@@ -127,21 +132,36 @@ func TestRunOncePendingExpiredWholeDelete(t *testing.T) {
 	if cleaned != 1 {
 		t.Errorf("清理条数 = %d,想 1", cleaned)
 	}
-	if dirExists(t, filepath.Join(dataDir, "oldpend")) {
+	if dirExists(t, filepath.Join(dataDir, "oldpen")) {
 		t.Error("未审超期应整条删:目录仍在")
 	}
-	if !isGone(t, s, "oldpend") {
+	if !isGone(t, s, "oldpen") {
 		t.Error("未审超期应整条删:记录仍在")
 	}
 }
 
-func TestRunOnceReviewedExpiredFilesOnly(t *testing.T) {
+// TestRunOnceReviewedExpiredKeepsChosen 已审 approve/choose 页面到期只删
+// 未选中的候选目录:选中的候选(approve 视为唯一候选 v1)是后续实现的
+// 依据,留到决策记录到期;files_deleted 仍照标,详情页按目录是否在盘判
+// cleaned。
+func TestRunOnceReviewedExpiredKeepsChosen(t *testing.T) {
 	s := testStore(t)
 	dataDir := t.TempDir()
 	mustCreate(t, s, "oldrev")
-	mustAddVariant(t, s, "oldrev", 1)
-	makePageFiles(t, dataDir, "oldrev")
-	if err := s.SaveReview("oldrev", store.DecisionApprove, 0, ""); err != nil {
+	for seq := 1; seq <= 3; seq++ {
+		mustAddVariant(t, s, "oldrev", seq)
+	}
+	// 三个候选目录都铺上文件,选 2 号:到期后 v1/v3 应删,v2 留
+	for seq := 1; seq <= 3; seq++ {
+		dir := filepath.Join(dataDir, "oldrev", "v"+strconv.Itoa(seq))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("铺候选 %d 目录: %v", seq, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("x"), 0o644); err != nil {
+			t.Fatalf("铺候选 %d 文件: %v", seq, err)
+		}
+	}
+	if err := s.SaveReview("oldrev", store.DecisionChoose, 2, "", false); err != nil {
 		t.Fatalf("SaveReview: %v", err)
 	}
 
@@ -151,8 +171,13 @@ func TestRunOnceReviewedExpiredFilesOnly(t *testing.T) {
 	if cleaned != 1 {
 		t.Errorf("清理条数 = %d,想 1", cleaned)
 	}
-	if dirExists(t, filepath.Join(dataDir, "oldrev")) {
-		t.Error("已审超期应删页面文件:目录仍在")
+	if !dirExists(t, filepath.Join(dataDir, "oldrev", "v2")) {
+		t.Error("选中的候选 2 应保留到决策记录到期")
+	}
+	for _, gone := range []string{"v1", "v3"} {
+		if dirExists(t, filepath.Join(dataDir, "oldrev", gone)) {
+			t.Errorf("未选中的候选 %s 应删", gone)
+		}
 	}
 	sub := mustGet(t, s, "oldrev")
 	if sub.Status != store.StatusReviewed {
@@ -163,12 +188,73 @@ func TestRunOnceReviewedExpiredFilesOnly(t *testing.T) {
 	}
 }
 
+// TestRunOnceReviewedApproveKeepsV1 approve 的选中候选视为 v1(库里
+// chosen_variant 为 NULL),页面清理同样只删其余候选。
+func TestRunOnceReviewedApproveKeepsV1(t *testing.T) {
+	s := testStore(t)
+	dataDir := t.TempDir()
+	mustCreate(t, s, "appr01")
+	mustAddVariant(t, s, "appr01", 1)
+	mustAddVariant(t, s, "appr01", 2)
+	for _, seq := range []string{"v1", "v2"} {
+		dir := filepath.Join(dataDir, "appr01", seq)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("铺候选目录 %s: %v", seq, err)
+		}
+	}
+	if err := s.SaveReview("appr01", store.DecisionApprove, 0, "", false); err != nil {
+		t.Fatalf("SaveReview: %v", err)
+	}
+
+	base := time.Now()
+	cleaned := runOnce(s, dataDir, 14, 90, base.Add(30*24*time.Hour), discardLogger())
+
+	if cleaned != 1 {
+		t.Errorf("清理条数 = %d,想 1", cleaned)
+	}
+	if !dirExists(t, filepath.Join(dataDir, "appr01", "v1")) {
+		t.Error("approve 应保留 v1 到决策记录到期")
+	}
+	if dirExists(t, filepath.Join(dataDir, "appr01", "v2")) {
+		t.Error("approve 的其余候选应删")
+	}
+}
+
+// TestRunOnceReviewedRejectDeletesAll 打回没有选中候选,页面到期仍全删。
+func TestRunOnceReviewedRejectDeletesAll(t *testing.T) {
+	s := testStore(t)
+	dataDir := t.TempDir()
+	mustCreate(t, s, "rejt01")
+	mustAddVariant(t, s, "rejt01", 1)
+	mustAddVariant(t, s, "rejt01", 2)
+	makePageFiles(t, dataDir, "rejt01")
+	if err := s.SaveReview("rejt01", store.DecisionReject, 0, "不行", false); err != nil {
+		t.Fatalf("SaveReview: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "rejt01", "v2"), 0o755); err != nil {
+		t.Fatalf("铺 v2: %v", err)
+	}
+
+	base := time.Now()
+	cleaned := runOnce(s, dataDir, 14, 90, base.Add(30*24*time.Hour), discardLogger())
+
+	if cleaned != 1 {
+		t.Errorf("清理条数 = %d,想 1", cleaned)
+	}
+	if dirExists(t, filepath.Join(dataDir, "rejt01")) {
+		t.Error("打回页面到期应整目录删")
+	}
+	if sub := mustGet(t, s, "rejt01"); !sub.FilesDeleted {
+		t.Error("打回清理后应标 files_deleted=1")
+	}
+}
+
 func TestRunOnceRecordExpiredAfterDecisionDays(t *testing.T) {
 	s := testStore(t)
 	dataDir := t.TempDir()
 	mustCreate(t, s, "oldrec")
 	mustAddVariant(t, s, "oldrec", 1)
-	if err := s.SaveReview("oldrec", store.DecisionApprove, 0, ""); err != nil {
+	if err := s.SaveReview("oldrec", store.DecisionApprove, 0, "", false); err != nil {
 		t.Fatalf("SaveReview: %v", err)
 	}
 	// 文件已在更早一轮按 14 天保留期清掉,此处只考 90 天记录到期
@@ -193,12 +279,12 @@ func TestRunOnceRecordExpiredAfterDecisionDays(t *testing.T) {
 func TestRunOnceReviewedExpiredNoteRetained(t *testing.T) {
 	s := testStore(t)
 	dataDir := t.TempDir()
-	if err := s.CreateSubmission("oldnote", "带备注的提交", "留档备注", "", ""); err != nil {
+	if err := s.CreateSubmission("oldnot", "带备注的提交", "留档备注", "", "", ""); err != nil {
 		t.Fatalf("CreateSubmission: %v", err)
 	}
-	mustAddVariant(t, s, "oldnote", 1)
-	makePageFiles(t, dataDir, "oldnote") // 铺 v1/index.html + note.txt,模拟旧管道落盘布局
-	if err := s.SaveReview("oldnote", store.DecisionApprove, 0, ""); err != nil {
+	mustAddVariant(t, s, "oldnot", 1)
+	makePageFiles(t, dataDir, "oldnot") // 铺 v1/index.html + note.txt,模拟旧管道落盘布局
+	if err := s.SaveReview("oldnot", store.DecisionApprove, 0, "", false); err != nil {
 		t.Fatalf("SaveReview: %v", err)
 	}
 
@@ -208,12 +294,16 @@ func TestRunOnceReviewedExpiredNoteRetained(t *testing.T) {
 	if cleaned != 1 {
 		t.Errorf("清理条数 = %d,想 1", cleaned)
 	}
-	if dirExists(t, filepath.Join(dataDir, "oldnote")) {
-		t.Error("已审超期应删文件:目录仍在")
+	// approve 保留 v1:目录与 note.txt 边车都仍在,但记录照标 files_deleted
+	if !dirExists(t, filepath.Join(dataDir, "oldnot")) {
+		t.Error("approve 的选中候选目录应保留")
 	}
-	sub := mustGet(t, s, "oldnote")
+	sub := mustGet(t, s, "oldnot")
 	if sub.Note != "留档备注" {
 		t.Errorf("note 应随记录留档(不随目录清理丢失),得 %q", sub.Note)
+	}
+	if !sub.FilesDeleted {
+		t.Error("页面清理已执行,应标 files_deleted=1")
 	}
 }
 
@@ -222,17 +312,17 @@ func TestRunOncePinnedExempt(t *testing.T) {
 	dataDir := t.TempDir()
 
 	// 三种"若不钉住都会被清"的形态,钉住后应全不动
-	mustCreate(t, s, "pinpend") // 未审超期 → 本应整条删
-	mustAddVariant(t, s, "pinpend", 1)
-	makePageFiles(t, dataDir, "pinpend")
-	if err := s.SetPinned("pinpend", true); err != nil {
+	mustCreate(t, s, "pinpen") // 未审超期 → 本应整条删
+	mustAddVariant(t, s, "pinpen", 1)
+	makePageFiles(t, dataDir, "pinpen")
+	if err := s.SetPinned("pinpen", true); err != nil {
 		t.Fatalf("SetPinned: %v", err)
 	}
 
 	mustCreate(t, s, "pinrev") // 已审超期 → 本应删文件
 	mustAddVariant(t, s, "pinrev", 1)
 	makePageFiles(t, dataDir, "pinrev")
-	if err := s.SaveReview("pinrev", store.DecisionApprove, 0, ""); err != nil {
+	if err := s.SaveReview("pinrev", store.DecisionApprove, 0, "", false); err != nil {
 		t.Fatalf("SaveReview: %v", err)
 	}
 	if err := s.SetPinned("pinrev", true); err != nil {
@@ -240,7 +330,7 @@ func TestRunOncePinnedExempt(t *testing.T) {
 	}
 
 	mustCreate(t, s, "pinrec") // reviewed_at 超 90 天 → 本应删记录
-	if err := s.SaveReview("pinrec", store.DecisionApprove, 0, ""); err != nil {
+	if err := s.SaveReview("pinrec", store.DecisionApprove, 0, "", false); err != nil {
 		t.Fatalf("SaveReview: %v", err)
 	}
 	if err := s.SetPinned("pinrec", true); err != nil {
@@ -253,13 +343,13 @@ func TestRunOncePinnedExempt(t *testing.T) {
 	if cleaned != 0 {
 		t.Errorf("钉住应全豁免,清理条数 = %d,想 0", cleaned)
 	}
-	for _, id := range []string{"pinpend", "pinrev", "pinrec"} {
+	for _, id := range []string{"pinpen", "pinrev", "pinrec"} {
 		if !isGone(t, s, id) {
 			continue // isGone=false 才是期望,直接取反断言
 		}
 		t.Errorf("钉住的 %s 记录不应被删", id)
 	}
-	if !dirExists(t, filepath.Join(dataDir, "pinpend")) || !dirExists(t, filepath.Join(dataDir, "pinrev")) {
+	if !dirExists(t, filepath.Join(dataDir, "pinpen")) || !dirExists(t, filepath.Join(dataDir, "pinrev")) {
 		t.Error("钉住的目录不应被删")
 	}
 	if sub := mustGet(t, s, "pinrev"); sub.FilesDeleted {
@@ -297,9 +387,9 @@ func TestStartRescansOnInterval(t *testing.T) {
 	defer stop()
 
 	// 先吃掉首扫(先铺文件后插库:插库瞬间 25ms tick 就会删目录,反过来会与 MkdirAll 赛跑)
-	makePageFiles(t, dataDir, "early01")
-	mustCreate(t, s, "early01")
-	waitFor(t, 8*time.Second, func() bool { return isGone(t, s, "early01") })
+	makePageFiles(t, dataDir, "early1")
+	mustCreate(t, s, "early1")
+	waitFor(t, 8*time.Second, func() bool { return isGone(t, s, "early1") })
 
 	// 首扫已过,late01 只能被后续 ticker 轮扫到(同样先铺文件后插库)
 	makePageFiles(t, dataDir, "late01")
@@ -313,4 +403,133 @@ func TestStartStop(t *testing.T) {
 	stop := Start(s, t.TempDir(), 14, 90, discardLogger(), futureClock(base, 30), time.Hour)
 	stop() // 阻塞至循环退出
 	stop() // 二次调用必须安全不 panic
+}
+
+// TestRunOnceRecordExpiredRemovesKeptDir 记录到期先删整个提交目录再删记录:
+// 页面清理时保留下来的选中候选(及其目录)此时一并消失。
+func TestRunOnceRecordExpiredRemovesKeptDir(t *testing.T) {
+	s := testStore(t)
+	dataDir := t.TempDir()
+	mustCreate(t, s, "oldrec")
+	mustAddVariant(t, s, "oldrec", 1)
+	mustAddVariant(t, s, "oldrec", 2)
+	// 页面布局:choose 2 → 页面清理后 v1 已删、v2 保留
+	for _, seq := range []string{"v1", "v2"} {
+		dir := filepath.Join(dataDir, "oldrec", seq)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("铺候选目录 %s: %v", seq, err)
+		}
+	}
+	if err := s.SaveReview("oldrec", store.DecisionChoose, 2, "", false); err != nil {
+		t.Fatalf("SaveReview: %v", err)
+	}
+
+	base := time.Now()
+	// 第一步:14 天页面到期 → 只删 v1,保 v2
+	if cleaned := runOnce(s, dataDir, 14, 90, base.Add(30*24*time.Hour), discardLogger()); cleaned != 1 {
+		t.Fatalf("页面清理条数 = %d,想 1", cleaned)
+	}
+	if !dirExists(t, filepath.Join(dataDir, "oldrec", "v2")) {
+		t.Fatal("页面到期后选中候选 v2 应保留")
+	}
+	// 第二步:90 天记录到期 → 整目录(含保留下来的 v2)随记录一并删
+	if cleaned := runOnce(s, dataDir, 14, 90, base.Add(91*24*time.Hour), discardLogger()); cleaned != 1 {
+		t.Fatalf("记录清理条数 = %d,想 1", cleaned)
+	}
+	if dirExists(t, filepath.Join(dataDir, "oldrec")) {
+		t.Error("记录到期应先删整个提交目录")
+	}
+	if !isGone(t, s, "oldrec") {
+		t.Error("记录到期应删记录")
+	}
+}
+
+// TestRunOnceRecordInvalidIDGuard 删目录前校验 id 格式:库里被写坏的空 id
+// 若不拦,filepath.Join(dataDir,"") 会指向数据目录本身,RemoveAll 会把整库
+// 页面连根删掉。此处连同其他提交的文件一起守护。
+func TestRunOnceRecordInvalidIDGuard(t *testing.T) {
+	dataDir := t.TempDir()
+	// 库与文件同目录,便于直连插坏记录
+	s, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	// 一个正常提交(文件保留,供"数据目录没被整锅端"断言用)
+	mustCreate(t, s, "keep01")
+	mustAddVariant(t, s, "keep01", 1)
+	makePageFiles(t, dataDir, "keep01")
+
+	// 直插一行 id 为空、已审且 reviewed_at 超期的坏记录(绕过 CreateSubmission)
+	db, err := sql.Open("sqlite", filepath.Join(dataDir, "mockit.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO submissions (id,title,status,decision,reviewed_at,created_at)
+		VALUES ('','坏记录','reviewed','approve',1,1)`); err != nil {
+		t.Fatalf("插坏记录: %v", err)
+	}
+	_ = db.Close()
+
+	base := time.Now()
+	cleaned := runOnce(s, dataDir, 14, 90, base, discardLogger())
+
+	if cleaned != 0 {
+		t.Errorf("坏 id 不应被清理,清理条数 = %d", cleaned)
+	}
+	// 空串 id 在 Go map/查询里与"不存在"难区分,此处只关心两件事:
+	// 数据目录未被整锅端、正常提交的文件完好
+	if !dirExists(t, filepath.Join(dataDir, "keep01", "v1")) {
+		t.Fatal("空 id 未被拦下,数据目录被整锅端(keep01 文件没了)")
+	}
+}
+
+// TestRunOnceRecordDirDeleteFailureKeepsRecord 记录到期删目录失败则不删
+// 记录,下轮重试(避免留下"记录已删、文件还在"的孤儿目录)。
+func TestRunOnceRecordDirDeleteFailureKeepsRecord(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("权限式失败注入依赖 POSIX 目录写位,Windows 跳过")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录写位约束,无法注入删除失败")
+	}
+	s := testStore(t)
+	dataDir := t.TempDir()
+	mustCreate(t, s, "oldrec")
+	mustAddVariant(t, s, "oldrec", 1)
+	if err := s.SaveReview("oldrec", store.DecisionApprove, 0, "", false); err != nil {
+		t.Fatalf("SaveReview: %v", err)
+	}
+	// 文件按更早一轮页面清理已清(files_deleted=1),本测只考记录到期的删目录失败
+	if err := s.MarkFilesDeleted("oldrec"); err != nil {
+		t.Fatalf("MarkFilesDeleted: %v", err)
+	}
+	makePageFiles(t, dataDir, "oldrec")
+
+	// 收掉数据目录写位:<data>/<id> 的删除需要父目录可写 → RemoveAll 失败
+	if err := os.Chmod(dataDir, 0o555); err != nil {
+		t.Fatalf("chmod 数据目录: %v", err)
+	}
+	defer func() {
+		_ = os.Chmod(dataDir, 0o755) // 还原,TempDir 清理才删得动
+	}()
+
+	base := time.Now()
+	cleaned := runOnce(s, dataDir, 14, 90, base.Add(91*24*time.Hour), discardLogger())
+	if cleaned != 0 {
+		t.Errorf("删目录失败时不应计清理,得 %d", cleaned)
+	}
+	if isGone(t, s, "oldrec") {
+		t.Fatal("删目录失败时记录必须保留,供下轮重试")
+	}
+
+	// 还原权限后同一条数据应能在下一轮被清干净(重试语义)
+	_ = os.Chmod(dataDir, 0o755)
+	if cleaned := runOnce(s, dataDir, 14, 90, base.Add(91*24*time.Hour), discardLogger()); cleaned != 1 {
+		t.Fatalf("权限还原后重试应清 1 条,得 %d", cleaned)
+	}
+	if !isGone(t, s, "oldrec") || dirExists(t, filepath.Join(dataDir, "oldrec")) {
+		t.Fatal("重试后记录与目录都应删净")
+	}
 }
