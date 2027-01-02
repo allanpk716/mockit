@@ -87,7 +87,7 @@ mockit 是一个跑在**你所在机器**上的审核服务:你调 MCP 工具提
 
 | 工具报错说 | 含义 | 你该做的 |
 |---|---|---|
-| (用户说)链接打不开 | 用错了地址,或不在同一网络 | 让他换另一个地址:在本机用 127.0.0.1,手机要连同一个 Wi-Fi;都不行就运行 `mockit doctor` |
+| (用户说)链接打不开 | 用错了地址,或不在同一网络 | 让他换另一个地址:在本机用 127.0.0.1,手机要连同一个 Wi-Fi;都不行就运行 `~/.mockit/bin/mockit doctor`(Windows:`& "$env:LOCALAPPDATA\mockit\mockit.exe" doctor`) |
 | "疑似卡死…人工处置" | serve 进程活着但无响应 | 请用户手工处理(结束进程后下次调用会自动复活) |
 | "serve 启动失败: …" | 自动拉起的 serve 退出了,冒号后是原因,多半是配置文件写错 | 把原因和改法告诉用户,改好重试 |
 | `-32001` 超时错误 | 宿主对工具调用有时长上限(常见 60 秒) | 不要用 `wait` 长时间挂起,改用后台 `mockit wait <id>`,或结束本轮等用户回话 |
@@ -104,6 +104,7 @@ mockit 是一个跑在**你所在机器**上的审核服务:你调 MCP 工具提
 
 ## 环境事实(排障时有用)
 
+- 程序默认不在 PATH 里，下面的 `mockit` 要写完整路径：`~/.mockit/bin/mockit`（Windows：`%LOCALAPPDATA%\mockit\mockit.exe`）。
 - 双模式单二进制：`mockit serve`（常驻 HTTP，一般不用你管）/ `mockit mcp`（stdio，你走的就是它）；`mockit version` 查版本。
 - 升级备用通道（MCP 起不来时也能手动升）：`mockit upgrade`（`--check` 只看版本，`--version vX.Y.Z` 指定版本含降级）、`mockit install-skill` 单独写技能。
 - 新版检查：MCP 后台每 24 小时至多查一次最新 release，失败静默不影响任何工具；`~/.mockit/config.json` 里 `"update_check": false` 可关掉检查与提醒。

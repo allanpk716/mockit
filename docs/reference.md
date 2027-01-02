@@ -4,6 +4,8 @@
 
 ## 命令
 
+程序默认不在 PATH 里，运行时把 `mockit` 换成完整路径：`~/.mockit/bin/mockit`，Windows 是 `& "$env:LOCALAPPDATA\mockit\mockit.exe"`。
+
 | 命令 | 作用 |
 |---|---|
 | `mockit setup` | 接好本机已装的 Claude Code / Codex（注册 MCP、装技能）。`--agent claude` 只配一个，`--dry-run` 只看不改；可重复运行 |

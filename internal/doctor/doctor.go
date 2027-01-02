@@ -236,14 +236,14 @@ func checkAgents(opts *Options, exe string, fail func(string, ...any)) {
 			} else {
 				detail := check.Hint
 				if check.State == upgrade.MCPOk {
-					detail = "command 未指向当前二进制绝对路径"
+					detail = fmt.Sprintf("command 未指向当前二进制绝对路径;修复:运行 %s setup", exe)
 				}
-				fail("Claude Code MCP:%s;运行 mockit setup 修复", detail)
+				fail("Claude Code MCP:%s", detail)
 			}
 		case setup.Codex:
 			checkCodex(opts, exe, fail)
 		}
-		checkSkill(opts, agent, fail)
+		checkSkill(opts, agent, exe, fail)
 	}
 }
 
@@ -289,20 +289,20 @@ func checkCodex(opts *Options, exe string, fail func(string, ...any)) {
 		fmt.Fprintln(w, "✓ Codex MCP:已配置")
 		return
 	}
-	fail("Codex MCP:未配置或指向别处;运行 mockit setup,或在 ~/.codex/config.toml 加 [mcp_servers.mockit](command=%s,args=[\"mcp\"])", exe)
+	fail("Codex MCP:未配置或指向别处;修复:运行 %s setup(手动配置见 INSTALL.md)", exe)
 }
 
-func checkSkill(opts *Options, agent setup.Agent, fail func(string, ...any)) {
+func checkSkill(opts *Options, agent setup.Agent, exe string, fail func(string, ...any)) {
 	w := out(opts)
 	path := setup.AgentSkillPath(agent, opts.Setup)
 	b, err := os.ReadFile(path)
 	switch {
 	case os.IsNotExist(err):
-		fail("%s 技能:不存在(%s);运行 mockit setup 写入", setup.AgentTitle(agent), path)
+		fail("%s 技能:不存在(%s);修复:运行 %s setup", setup.AgentTitle(agent), path, exe)
 	case err != nil:
 		fail("%s 技能:读取 %s 失败:%v", setup.AgentTitle(agent), path, err)
 	case !bytes.Equal(b, opts.SkillMD):
-		fail("%s 技能:与内嵌正本不一致(%s);运行 mockit setup 更新", setup.AgentTitle(agent), path)
+		fail("%s 技能:与内嵌正本不一致(%s);修复:运行 %s setup", setup.AgentTitle(agent), path, exe)
 	default:
 		fmt.Fprintf(w, "✓ %s 技能:与内嵌正本一致(%s)\n", setup.AgentTitle(agent), path)
 	}

@@ -11,25 +11,43 @@
 
 mockit 是一个装在你自己电脑上的小程序，不需要账号，也不依赖任何云服务；页面只存在你的电脑里。
 
+![审核页：上面是 AI 做的页面，下面切换候选、写意见、做决定](docs/images/review.png)
+
 ## 安装
 
-**macOS / Linux**，在终端运行：
+**先确认**：电脑上已经装好并能正常使用 Claude Code 或 Codex。mockit 是给它们加的一个工具，自己不带 AI。
+
+两种装法，选一种就行。
+
+### 方法一：让 AI 帮你装
+
+把这句话原样发给 Claude Code 或 Codex：
+
+> 请读取 https://raw.githubusercontent.com/allanpk716/mockit/main/INSTALL.md ，按里面「给 AI 助手」一节帮我安装 mockit，装完做一次自检，把结果告诉我。
+
+它要运行命令时会请你同意，同意即可。
+
+### 方法二：自己运行一条命令
+
+**macOS / Linux**：打开「终端」，粘贴这一行，按回车：
 
 ```bash
 curl -fsSL https://github.com/allanpk716/mockit/releases/latest/download/install.sh | sh
 ```
 
-**Windows**，在 PowerShell 运行：
+**Windows**：在开始菜单搜索并打开「PowerShell」，粘贴这一行，按回车：
 
 ```powershell
 irm https://github.com/allanpk716/mockit/releases/latest/download/install.ps1 | iex
 ```
 
-它会下载程序、核对校验和，再自动接好电脑上已有的 Claude Code 和 Codex。不需要自己改配置文件，也不需要管理员权限。
+看到「接下来：1. 完全退出并重新打开 agent」，就是装好了。它会自动接好电脑上已有的 Claude Code 和 Codex，不用改配置文件，也不需要管理员权限。
 
-然后**完全退出并重新打开** AI 助手（只新开一个对话不够），安装就完成了。
+### 最后一步：重启 AI 助手
 
-用的是 Cursor 等其他支持 MCP 的工具，或者想手动安装，见 [INSTALL.md](INSTALL.md)。
+不管用哪种方法，都要把 AI 助手**完全退出，再重新打开**。只新开一个对话不够，它会看不到 mockit。
+
+用的是 Cursor 等其他 AI 工具，或者想手动安装，见 [INSTALL.md](INSTALL.md)。
 
 ## 第一次使用
 
@@ -55,29 +73,64 @@ irm https://github.com/allanpk716/mockit/releases/latest/download/install.ps1 | 
 
 ## 遇到问题
 
-先在终端运行自检，它会逐项告诉你哪里不对、怎么办：
+先运行自检，它会逐项告诉你哪里不对、怎么办。
+
+macOS / Linux：
 
 ```bash
-~/.mockit/bin/mockit doctor          # Windows：& "$env:LOCALAPPDATA\mockit\mockit.exe" doctor
+~/.mockit/bin/mockit doctor
 ```
+
+Windows（PowerShell）：
+
+```powershell
+& "$env:LOCALAPPDATA\mockit\mockit.exe" doctor
+```
+
+每行开头的 ✓ 表示正常，! 是提醒，✗ 是要处理的问题，后面写着怎么修。
 
 | 现象 | 怎么办 |
 |---|---|
 | AI 说没有 mockit 这个工具 | 把 AI 助手完全退出再打开；还不行就重新运行一次安装命令 |
+| 安装时下载失败 | 多半是连不上 GitHub。换个网络或打开代理，再运行一次；重复运行不会装坏 |
 | 手机打不开「局域网」链接 | 确认手机连的是同一个 Wi-Fi，而不是访客网络或流量；电脑防火墙弹窗要点「允许」；公司网络可能禁止设备互访 |
 | 在本机点「虚拟局域网」链接打不开 | 正常现象：很多虚拟局域网不允许电脑访问自己的虚拟地址。用「本机」链接 |
 | 隔天再打开，链接失效 | 对 AI 说「把刚才的 mockit 链接再发我一次」 |
 
-## 升级与卸载
+## 升级
 
-- **升级**：对 AI 说「升级 mockit」，或运行 `mockit upgrade`，然后重启 AI 助手。有新版时它会提醒一次，不会自动安装。
-- **卸载**：运行 `claude mcp remove --scope user mockit`（Codex 是 `codex mcp remove mockit`），再删除 `~/.mockit` 和 `~/.claude/skills/mockit`（Codex 是 `~/.agents/skills/mockit`）。Windows 的程序在 `%LOCALAPPDATA%\mockit`。
+对 AI 说「升级 mockit」，或者把安装命令再运行一次，然后完全退出并重新打开 AI 助手。有新版时它会提醒你一次，不会自己安装。
+
+## 卸载
+
+1. 让 AI 助手不再使用 mockit。装了哪个就运行哪个：
+
+   ```bash
+   claude mcp remove --scope user mockit
+   codex mcp remove mockit
+   ```
+
+2. 完全退出 AI 助手，再停掉后台的 mockit：
+
+   | 系统 | 命令 |
+   |---|---|
+   | macOS / Linux | `pkill -x mockit` |
+   | Windows | `Stop-Process -Name mockit` |
+
+3. 删除这些文件夹（没有的跳过）。**第一个里有你所有的审核记录，删了找不回来**：
+
+   - `~/.mockit`
+   - `~/.claude/skills/mockit`
+   - `~/.agents/skills/mockit`
+   - Windows 另有 `%LOCALAPPDATA%\mockit`
+
+   `~` 是你的用户文件夹，例如 `/Users/你的用户名` 或 `C:\Users\你的用户名`。
 
 ## 安全须知
 
 mockit 没有登录功能：**能连到你电脑的人，就能打开页面、替你做决定**。在家里或可信的办公网络里没问题；不要把它的端口暴露到公网。
 
-在咖啡馆、共享办公这类不可信的网络里，可以改成只有本机能访问：新建 `~/.mockit/config.json`，写入 `{"addr": "127.0.0.1"}`，再重启电脑或结束 mockit 进程。
+在咖啡馆、共享办公这类不可信的网络里，可以改成只有本机能访问：新建文件 `~/.mockit/config.json`，写入 `{"addr": "127.0.0.1"}`，然后重启电脑。
 
 ## 更多文档
 

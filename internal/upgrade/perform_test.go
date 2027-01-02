@@ -213,7 +213,7 @@ func TestUpgradeReplacesBinaryWritesSkillReports(t *testing.T) {
 		t.Fatalf("MCP 检查 = %+v,想正常", rep.MCP)
 	}
 	s := rep.String()
-	for _, want := range []string{"0.2.0 → 0.3.0", fx.exe, SkillPath(fx.skills), "完全退出并重启 Claude Code", "只开新会话不够"} {
+	for _, want := range []string{"0.2.0 → 0.3.0", fx.exe, SkillPath(fx.skills), "完全退出并重启 AI 助手", "只开新会话不够"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("升级报告 %q 缺 %q", s, want)
 		}

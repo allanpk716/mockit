@@ -60,7 +60,7 @@ mockit 是跑在**你所在机器**上的审核服务:你提交完整可看的 m
 
 ## 错误应对
 
-- 用户说链接打不开 → 让他换另一个地址试:在本机就用 127.0.0.1;手机要连同一个 Wi-Fi。都不行就请他运行 `mockit doctor`。隔了一段时间才打不开的,调一次 `mockit_get_review` 取最新链接;
+- 用户说链接打不开 → 让他换另一个地址试:在本机就用 127.0.0.1;手机要连同一个 Wi-Fi。都不行就运行自检 `~/.mockit/bin/mockit doctor`(Windows:`& "$env:LOCALAPPDATA\mockit\mockit.exe" doctor`)。隔了一段时间才打不开的,调一次 `mockit_get_review` 取最新链接;
 - 报"疑似卡死,请人工处置" → 请用户手工结束进程;下次调用工具时服务自动复活;
 - 报"serve 启动失败" → 报错里带原因(多半是 `~/.mockit/config.json` 写错),照着告诉用户怎么改;
 - 报 `-32001` 超时错误(宿主对工具调用有约 60 秒硬上限) → 不要用 `wait` 长时间挂起,改用后台 `mockit wait`。

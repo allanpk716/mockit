@@ -150,7 +150,7 @@ func (u *Upgrader) Upgrade(ctx context.Context, version string) (Report, error) 
 	// 失败不回滚二进制,报告里标出并给手动命令。
 	skillErr := ""
 	if err := u.runBinary(u.ExePath, "install-skill"); err != nil {
-		skillErr = fmt.Sprintf("新二进制 install-skill 失败:%v;手动修复:运行 mockit install-skill", err)
+		skillErr = fmt.Sprintf("新二进制 install-skill 失败:%v;手动修复:运行 %s install-skill", err, u.ExePath)
 	}
 
 	return Report{
@@ -353,6 +353,6 @@ func (r Report) String() string {
 	if r.MCP.State != MCPOk && r.MCP.Hint != "" {
 		fmt.Fprintf(&b, "    %s\n", r.MCP.Hint)
 	}
-	b.WriteString("请完全退出并重启 Claude Code(只开新会话不够);正在运行的 serve 不受影响,重启后由新 MCP 接管对齐。")
+	b.WriteString("请完全退出并重启 AI 助手(只开新会话不够);正在运行的 serve 不受影响,重启后由新 MCP 接管对齐。")
 	return b.String()
 }

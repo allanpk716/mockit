@@ -65,7 +65,7 @@ func CheckMCPConfig(cfgPath, exePath string) MCPCheck {
 	b, err := os.ReadFile(cfgPath)
 	if err != nil {
 		mc.State = MCPMissing
-		mc.Hint = repairHint(cfgPath, fmt.Sprintf("读不到用户级 Claude 配置(%v)", err))
+		mc.Hint = repairHint(exePath, fmt.Sprintf("读不到用户级 Claude 配置(%v)", err))
 		return mc
 	}
 	var cfg struct {
@@ -73,13 +73,13 @@ func CheckMCPConfig(cfgPath, exePath string) MCPCheck {
 	}
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		mc.State = MCPMismatch
-		mc.Hint = fmt.Sprintf("配置文件不是合法 JSON(%v),请先修复 %s 再按 INSTALL.md 步骤 4 配置 mockit", err, cfgPath)
+		mc.Hint = fmt.Sprintf("配置文件不是合法 JSON(%v),请先修复 %s 再运行 %s setup(手动配置见 INSTALL.md)", err, cfgPath, exePath)
 		return mc
 	}
 	e, ok := cfg.MCPServers["mockit"]
 	if !ok {
 		mc.State = MCPMissing
-		mc.Hint = repairHint(cfgPath, "mcpServers 下没有 mockit 键")
+		mc.Hint = repairHint(exePath, "mcpServers 下没有 mockit 键")
 		return mc
 	}
 	if argsMCP(e.Args) && (bareCommandOK(e.Command) || samePath(e.Command, exePath)) {
@@ -87,13 +87,13 @@ func CheckMCPConfig(cfgPath, exePath string) MCPCheck {
 		return mc
 	}
 	mc.State = MCPMismatch
-	mc.Hint = fmt.Sprintf("mcpServers.mockit 与预期不符(command=%q,args=%v),请按 INSTALL.md 步骤 4 改为 {\"command\":\"mockit\",\"args\":[\"mcp\"]}(command 用本二进制绝对路径 %s 也可以)", e.Command, e.Args, exePath)
+	mc.Hint = fmt.Sprintf("mcpServers.mockit 与预期不符(command=%q,args=%v),修复:运行 %s setup(手动配置见 INSTALL.md)", e.Command, e.Args, exePath)
 	return mc
 }
 
 // repairHint 生成缺失类问题的修复指引。
-func repairHint(cfgPath, cause string) string {
-	return fmt.Sprintf("%s;修复:在 %s 的 mcpServers 下写入 \"mockit\": {\"command\":\"mockit\",\"args\":[\"mcp\"]}(步骤见 INSTALL.md 步骤 4)", cause, cfgPath)
+func repairHint(exePath, cause string) string {
+	return fmt.Sprintf("%s;修复:运行 %s setup(手动配置见 INSTALL.md)", cause, exePath)
 }
 
 // argsMCP 判断 args 是否恰为 ["mcp"]。

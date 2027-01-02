@@ -1,8 +1,38 @@
 # 安装 mockit
 
-> 给 AI 助手：用户让你「按 INSTALL.md 装 mockit」时，运行下面对应平台的一条命令，把输出转告用户，再提醒用户**完全退出并重新打开** AI 助手。不要自己手改配置文件，除非走到「手动安装」。
+支持 Windows（x64，ARM 电脑也能用）、macOS（Intel / Apple 芯片）、Linux（x64 / ARM64）。
 
-支持 Windows（x64）、macOS（Intel / Apple 芯片）、Linux（x64 / ARM64）。
+## 给 AI 助手
+
+用户让你安装 mockit 时，照这几步做。命令都不需要交互，也不需要 `sudo` 或管理员权限；要在用户自己的电脑上、以用户本人的身份运行，不要装进容器或临时沙箱。
+
+1. **安装**。按系统运行一条：
+
+   ```bash
+   # macOS / Linux
+   curl -fsSL https://github.com/allanpk716/mockit/releases/latest/download/install.sh | sh
+   ```
+
+   ```powershell
+   # Windows，在 PowerShell 里运行
+   irm https://github.com/allanpk716/mockit/releases/latest/download/install.ps1 | iex
+   ```
+
+   想先检查脚本，可以下载下来读完再运行，效果一样。需要访问 `github.com`，并写入用户目录（`~/.mockit`、`~/.claude.json`、`~/.claude`、`~/.codex`、`~/.agents`）；被沙箱拦住时，请用户批准后重试。
+2. **自检**。没有 ✗ 且退出码为 0 就是成功；「serve 状态:未运行」是正常的。有 ✗ 就照那一行的提示修复，再自检一次。
+
+   ```bash
+   # macOS / Linux
+   ~/.mockit/bin/mockit doctor
+   ```
+
+   ```powershell
+   # Windows
+   & "$env:LOCALAPPDATA\mockit\mockit.exe" doctor
+   ```
+3. **告诉用户结果**，并请用户**完全退出并重新打开** AI 助手，再说一句「用 mockit 给我出两个登录页方案，让我选」。你在当前会话里还看不到 mockit 的工具，这是正常的，不要因此重装，也不要手改配置文件。
+
+你不是 Claude Code 或 Codex 时，还要做完下面的「其他 MCP 客户端」。
 
 ## 一条命令安装
 
@@ -25,7 +55,7 @@ irm https://github.com/allanpk716/mockit/releases/latest/download/install.ps1 | 
 3. 运行 `mockit setup`：找到本机的 Claude Code 和 Codex，为它们注册 mockit（写的是程序的完整路径，所以不需要配 PATH）；
 4. 为它们装上使用说明（技能），这样你说「出几个方案让我选」时，AI 知道该用 mockit。
 
-重复运行是安全的，已经配好的会跳过。想先看它会做什么：下载后运行 `mockit setup --dry-run`。
+重复运行是安全的，已经配好的会跳过。
 
 可选环境变量：`MOCKIT_VERSION=v0.5.0` 指定版本，`MOCKIT_INSTALL_DIR` 改安装目录（仅 macOS / Linux）。
 
@@ -66,7 +96,11 @@ irm https://github.com/allanpk716/mockit/releases/latest/download/install.ps1 | 
 
 ## 排障
 
-先运行 `mockit doctor`，它会指出问题和办法。其余常见情况：
+先运行自检（命令见「确认装好了」），它会指出问题和办法。
+
+下文的 `mockit …` 都要换成程序的完整路径，因为默认没有加进 PATH：macOS / Linux 是 `~/.mockit/bin/mockit`，Windows 是 `& "$env:LOCALAPPDATA\mockit\mockit.exe"`。
+
+其余常见情况：
 
 | 现象 | 原因与处理 |
 |---|---|
@@ -81,6 +115,6 @@ irm https://github.com/allanpk716/mockit/releases/latest/download/install.ps1 | 
 
 ## 升级
 
-对 AI 说「升级 mockit」，或运行 `mockit upgrade`；也可以重新运行安装命令。完成后完全退出并重新打开 AI 助手。
+对 AI 说「升级 mockit」，或重新运行安装命令，也可以运行 `mockit upgrade`（同样要用完整路径）。完成后完全退出并重新打开 AI 助手。
 
-从 0.4.0 及更早版本升上来：旧版用「裸命令 `mockit` + PATH」注册，仍然有效。想换成不依赖 PATH 的写法，升级后运行一次 `mockit setup`。
+从 0.4.0 及更早版本升上来：旧版用「裸命令 `mockit` + PATH」注册，仍然有效。想换成不依赖 PATH 的写法，重新运行一次安装命令即可。
