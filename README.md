@@ -13,6 +13,14 @@ mockit 是一个装在你自己电脑上的小程序，不需要账号，也不�
 
 ![审核页：上面是 AI 做的页面，下面切换候选、写意见、做决定](docs/images/review.png)
 
+## 视频教程
+
+4 分 56 秒，从安装到第一次让 AI 出方案、选定：
+
+https://github.com/user-attachments/assets/be0c6b09-f478-4b7d-8c95-30735ec1d860
+
+看不清或打不开，可以[下载 1080p 版](https://github.com/allanpk716/mockit/releases/download/v0.5.0/mockit-tutorial.mp4)（14 MB）。
+
 ## 安装
 
 **先确认**：电脑上已经装好并能正常使用 Claude Code 或 Codex。mockit 是给它们加的一个工具，自己不带 AI。
